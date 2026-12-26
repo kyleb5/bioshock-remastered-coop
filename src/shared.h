@@ -1,0 +1,53 @@
+#pragma once
+// The parts of the level both games keep in step.
+#include <cstdint>
+#include <functional>
+#include <set>
+#include <vector>
+
+using NoteSender = std::function<bool(const std::vector<uint8_t>& note, bool reliable)>;
+
+// Enemies. Prepare, Talk and Hear run on the mod's thread, Frame on the game's.
+void FoesPrepare(bool together, bool host, const float friendAt[3]);
+void FoesFrame(float seconds);
+void FoesBeforeSave();
+void FoesTalk(uint64_t now, const NoteSender& send);
+bool FoesHear(uint64_t now, const std::vector<uint8_t>& note);  // false if it is not about them
+
+// Doors, breakable things and loose things; the threads as with the enemies.
+void ThingsPrepare(bool together, bool host);
+void ThingsFrame();
+void ThingsBeforeSave();
+void ThingsTalk(const NoteSender& send);
+bool ThingsHear(const std::vector<uint8_t>& note);
+
+// A player out of health waits for the friend instead of dying; see downed.h.
+void DownedPrepare(bool present, const float at[3], const int turn[3], uint8_t life, bool stopped);
+void DownedFrame(float seconds, bool inSight);  // inSight: nothing between the player and the friend
+bool DownedUse(uint32_t function);  // game thread, as each script function starts; true: skip it
+bool DownedMayHelp();               // the friend is down and within reach
+void DownedGetUp();                                        // game thread
+void DownedMove(uint32_t function, uint32_t controller);   // game thread, as each script function starts
+uint8_t DownedLife();                                      // for the friend to know
+int DownedHelpDone();               // percent of helping them up; 0 while the use key is not held
+bool DownedWatchClose();            // watching from so near that the friend's body would fill the view
+bool DownedBack();                                         // once: this player came back beside the friend
+
+// What a friend carries in the host's game, kept for the next time; see bag.h.
+void BagFolder(const wchar_t* folder);
+void BagArrived();  // just loaded the host's world, with the host's things in it
+const char* BagPrepare(uint64_t now, bool inside, uint64_t host, const char* level);  // something to tell the player, or null
+void BagFrame();
+
+// Bodies and boxes. `emptied`: those this player has emptied in this host's game.
+void LootArrived(const std::set<uint64_t>& emptied);  // the mod's thread, just inside
+void LootEmptied(std::set<uint64_t>& emptied);        // the mod's thread; adds to it
+void LootFrame();                                     // the game's thread
+
+// The level's scripts: doors, quests, scenes, whatever a player sets off.
+void StoryPrepare(bool together, const float friendAt[3], int friendYaw);
+void StoryMark();  // the world is about to be copied for a friend
+void StoryFrame();
+bool StoryBrought();  // once: this player was just taken to the friend for a scene
+void StoryTalk(const NoteSender& send);
+bool StoryHear(uint64_t now, const std::vector<uint8_t>& note);

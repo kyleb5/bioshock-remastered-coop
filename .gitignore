@@ -1,0 +1,13 @@
+out/
+*.bmp
+*.log
+*.ini
+bscoop-cmd.txt
+__pycache__/
+*.pyc
+# never the game's own files or anyone's saves
+*.swf
+*.bsb
+*.gsc
+*.png
+*.dds

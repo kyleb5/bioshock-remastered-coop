@@ -1,0 +1,16 @@
+LIBRARY dinput8
+EXPORTS
+    DirectInput8Create
+    BsDumpNow
+    BsTrackNow
+    BsLobbyStart
+    BsLobbyPoll
+    BsOverlayStart
+    BsOverlayShow
+    BsOverlayOpen
+    BsOverlayPoint
+    BsOverlayTag
+    BsOverlayJoin
+    BsOverlayNotice
+    BsOverlayHelp
+    BsOverlayCommand
