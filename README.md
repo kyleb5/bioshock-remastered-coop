@@ -28,7 +28,16 @@ One player hosts from the main menu, the other joins with a password or a Steam 
 
 ![The co-op lobby, with the host and a friend who is ready](docs/images/lobby.jpg)
 
-*The co-op lobby. The host picks how to start, and both players go in together.* [More screenshots](docs/screenshots.md)
+*The co-op lobby. The host picks how to start, and both players go in together.*
+
+| | |
+|---|---|
+| ![The friend walking past frozen statues, with their name, health and EVE above them](docs/images/frozen-gallery.jpg) | ![Lying on the floor while the friend kneels down to help](docs/images/revive.jpg) |
+| Your friend, with name, health, EVE and distance | Being picked up after going down |
+| ![A frozen Big Daddy, with the friend behind it](docs/images/big-daddy.jpg) | ![The travelling screen, on the way to Smuggler's Hideout](docs/images/travelling.jpg) |
+| Taking on a Big Daddy together | Travelling to the next level together |
+
+[More screenshots](docs/screenshots.md)
 
 ## Quick start
 
