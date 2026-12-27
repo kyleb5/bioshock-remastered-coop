@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/images/banner.jpg" alt="BioShock Remastered Co-op" width="100%">
+</p>
+
 # BioShock Remastered Co-op
 
 An unofficial two-player online co-op mod for **BioShock Remastered** (PC, Steam).
