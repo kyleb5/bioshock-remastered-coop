@@ -216,6 +216,11 @@ void Session::HandleWorld(uint8_t type, const uint8_t* data, int size)
 void Session::Tick(uint64_t now, const PlayerState* local)
 {
     link_.Tick();
+    if (link_.attempt != attempt_) {  // an invite, too, starts with a clean slate
+        attempt_ = link_.attempt;
+        fail_ = Fail::None;
+        rejected_ = false;
+    }
     uint64_t peer = link_.HasPeer() ? link_.PeerId() : 0;
     if (peer != peer_) {
         if (connected_) Log("co-op: %s left", friendName_.c_str());
@@ -287,9 +292,10 @@ void Session::Handle(uint64_t now, const uint8_t* data, int size, const PlayerSt
         if (link_.IsHost() && h.type == kHello) {
             Header no = MakeHeader(kReject, kBadVersion);
             link_.Send(&no, sizeof no, true);
+            misfit_ = true, misfitOlder_ = h.version < kVersion;
         }
         Log("co-op: the other player has a different mod version (theirs %u, yours %u)", h.version, kVersion);
-        fail_ = Fail::OtherVersion;
+        fail_ = h.version > kVersion ? Fail::YouOlder : Fail::FriendOlder;
         rejected_ = true;
         return;
     }

@@ -20,6 +20,17 @@ int main()
     later.items.erase("ShockDesignerClasses.MedHypo");
     Remember(b, later);
     Check(later.items["ShockDesignerClasses.MedHypo"] == 0 && later.items.size() == 2, "used up is remembered as none");
+    {   // a level that does not know some of it
+        Bag now;
+        now.map = "4-Recreation", now.items = {{"ShockGame.Pistol_Bullet", 7}}, now.weapons = {"ShockGame.Wrench"};
+        Absent a;
+        a.items["ShockDesignerClasses.MedHypo"] = 6, a.items["ShockGame.Pistol_Bullet"] = 4, a.weapons = {"ShockGame.Pistol"}, a.plasmids = {"Incinerate"};
+        for (int i = 0; i < 2; ++i) Remember(b, now), CarryOn(a, now);
+        Check(now.items["ShockDesignerClasses.MedHypo"] == 6 && now.items["ShockGame.Pistol_Bullet"] == 7 && now.weapons.size() == 2 && now.plasmids.size() == 1,
+              "what a level does not know is kept for the next one, once");
+        Check(TooMuch(300, 200, 100) == 100 && TooMuch(300, 200, 40) == 40 && TooMuch(200, 200, 50) == 0 && TooMuch(150, 200, 50) == 0 && TooMuch(300, 0, 100) == 0,
+              "only what the host bought is taken off, and never more");
+    }
     Bag host = b;
     host.items["ShockGame.Pistol_Bullet"] = 10, host.items["New.Thing"] = 3;
     auto change = BagChanges(later, host);

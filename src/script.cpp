@@ -43,6 +43,8 @@ bool ScriptHas(uint32_t object, int name)
     return g_find && object && name > 0 && g_find(reinterpret_cast<void*>(object), 0, name, 0) != 0;
 }
 
+uint32_t g_callingOn = 0;
+int g_calling = 0;
 bool ScriptCall(uint32_t object, int name, const Code& args, void* result)
 {
     if (!ScriptHas(object, name)) return false;
@@ -50,6 +52,10 @@ bool ScriptCall(uint32_t object, int name, const Code& args, void* result)
     if (!result) memset(spare, 0, sizeof spare), result = spare;
     Code c;
     c.Raw(&name, 4).Raw("\0\0\0\0", 4).Raw(args.bytes, args.size);
+    const uint32_t outerOn = g_callingOn;  // a call can lead to another one
+    const int outer = g_calling;
+    g_callingOn = object, g_calling = name;
     Run(g_virtual, object, c, result);
+    g_callingOn = outerOn, g_calling = outer;
     return true;
 }

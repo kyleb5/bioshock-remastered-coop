@@ -12,7 +12,11 @@ std::map<uint64_t, Image> g_faces;        // the drawing thread's
 
 // The window's thread and the drawing are one and the same, so no lock for these.
 std::wstring g_search;
-int g_picked = 0, g_friendAt = 0, g_scroll = 0;  // the lit button; the lit row; the first row shown
+int g_friendAt = 0, g_scroll = 0;     // the lit row; the first row shown
+std::string g_picked;                 // the lit button
+std::atomic<bool> g_pickAgain{false}; // the lobby has just opened
+std::wstring g_newWord;               // the password being typed
+bool g_wording = false;
 
 bool Rooms() { return g_lobbyShown || g_friendsShown; }
 
@@ -31,15 +35,32 @@ std::vector<Spot> LobbySpots(const LobbyScreen& l)
 {
     std::vector<Spot> out;
     float y = 640;
-    auto add = [&](const char* id, const wchar_t* label) { out.push_back({id, label, -190, y, 380, 51}), y += 60; };
+    auto add = [&](const char* id, const wchar_t* label) { out.push_back({id, label, -235, y, 470, 51}), y += 60; };
     if (l.host) {
-        if (!l.friendIn) add("invite", L"INVITE A FRIEND");
+        if (!l.friendIn) out.push_back({"password", L"", -300, 582, 600, 44}), add("invite", L"INVITE A FRIEND");
         add("newgame", L"NEW GAME");
         if (l.saved) add("continue", L"CONTINUE");
-        if (l.saved) add("loadgame", L"LOAD GAME");
+        if (l.saved) add("loadgame", L"LOAD GAME FROM SAVE");
     }
     add("leavelobby", L"LEAVE");
     return out;
+}
+
+// Which button is lit. By name, for the list changes when the friend comes in.
+int Lit(const std::vector<Spot>& spots)
+{
+    if (g_pickAgain.exchange(false)) g_picked.clear(), g_wording = false;
+    for (size_t i = 0; i < spots.size(); ++i) if (spots[i].id == g_picked) return static_cast<int>(i);
+    return spots.size() > 1 && spots[0].id == "password" ? 1 : 0;
+}
+
+// The letter a key gives, or 0.
+wchar_t Typed(WPARAM key, LPARAM info)
+{
+    BYTE keys[256] = {};
+    wchar_t out[4] = {};
+    GetKeyboardState(keys);
+    return ToUnicode(static_cast<UINT>(key), (info >> 16) & 0xFF, keys, out, 4, 0) == 1 && out[0] >= L' ' ? out[0] : 0;
 }
 
 std::wstring Lower(std::wstring s)
@@ -91,14 +112,35 @@ void RoomInput(UINT m, WPARAM wp, LPARAM lp)
     if (list) rows = Matching(f), KeepInList(static_cast<int>(rows.size()));
     const int count = static_cast<int>(rows.size());
     auto inside = [&](const Spot& s) { RECT r = On(s); return PtInRect(&r, g_mouse) != FALSE; };
+    if (g_wording && (list || !l.host || l.friendIn)) g_wording = false;
+    if (g_wording && m == WM_KEYDOWN) {
+        const wchar_t c = Typed(wp, lp);
+        if (wp == VK_ESCAPE) g_wording = false;
+        else if (wp == VK_RETURN) {
+            if (lp & (1 << 30)) return;  // still held from choosing the row
+            std::string word = "password:";
+            for (wchar_t letter : g_newWord) word += static_cast<char>(letter);  // printable ASCII only
+            if (!g_newWord.empty()) AskFor(word);
+            g_wording = false;
+        } else if (wp == VK_BACK) {
+            if (!g_newWord.empty()) g_newWord.pop_back();
+        } else if (c > 0x20 && c < 0x7F && g_newWord.size() < 24) g_newWord += c;
+        return;
+    }
+    auto choose = [&](const std::string& id) {
+        g_wording = id == "password" && !list;
+        if (g_wording) g_newWord.clear();
+        else AskFor(id);
+    };
     if (m == WM_MOUSEWHEEL && list) {
         g_scroll -= GET_WHEEL_DELTA_WPARAM(wp) > 0 ? 2 : -2;
         KeepInList(count);
     } else if (m == WM_MOUSEMOVE) {
-        for (size_t i = 0; i < spots.size(); ++i) if (inside(spots[i])) g_picked = static_cast<int>(i);
+        for (size_t i = 0; i < spots.size(); ++i) if (inside(spots[i])) g_picked = spots[i].id;
         for (int i = 0; i < kRows && g_scroll + i < count; ++i) if (inside(RowSpot(i))) g_friendAt = g_scroll + i;
     } else if (m == WM_LBUTTONDOWN || m == WM_LBUTTONDBLCLK) {
-        for (const Spot& s : spots) if (inside(s)) return AskFor(s.id);
+        for (const Spot& s : spots) if (inside(s)) return choose(s.id);
+        g_wording = false;
         for (int i = 0; i < kRows && g_scroll + i < count; ++i)
             if (inside(RowSpot(i))) return AskFor("invite:" + std::to_string(rows[g_scroll + i].id));
     } else if (m == WM_KEYDOWN) {
@@ -118,17 +160,15 @@ void RoomInput(UINT m, WPARAM wp, LPARAM lp)
                 if (!g_search.empty()) g_search.pop_back();
                 g_scroll = g_friendAt = 0;
             } else {
-                BYTE keys[256] = {};
-                wchar_t out[4] = {};
-                GetKeyboardState(keys);
-                if (ToUnicode(static_cast<UINT>(wp), (lp >> 16) & 0xFF, keys, out, 4, 0) == 1 && out[0] >= L' ' && g_search.size() < 24)
-                    g_search += out[0], g_scroll = g_friendAt = 0;
+                const wchar_t c = Typed(wp, lp);
+                if (c && g_search.size() < 24) g_search += c, g_scroll = g_friendAt = 0;
             }
         } else if (!spots.empty()) {
             const int n = static_cast<int>(spots.size());
-            g_picked = ((g_picked + step) % n + n) % n;
-            if (wp == VK_ESCAPE) g_picked = n - 1;  // only lit: one key must not throw the friend out
-            if (wp == VK_RETURN && fresh) AskFor(spots[g_picked].id);
+            int lit = ((Lit(spots) + step) % n + n) % n;
+            if (wp == VK_ESCAPE) lit = n - 1;  // only lit: one key must not throw the friend out
+            g_picked = spots[lit].id;
+            if (wp == VK_RETURN && fresh) choose(g_picked);
         }
     }
 }
@@ -195,7 +235,7 @@ void DrawSpots(const std::vector<Spot>& spots, int lit, Line* labels)
 
 void DrawLobby(const LobbyScreen& l)
 {
-    static Line title, line, names[2], words[2], letters[2], secret, labels[6];
+    static Line title, line, names[2], words[2], letters[2], secret, change, labels[6];
     const float u = g_unit, mid = g_width / 2.0f;
     Put(g_art[kArtLoading], 0, 0, static_cast<float>(g_width), static_cast<float>(g_height));
     Fill(mid - 520 * u, 96 * u, 1040 * u, 888 * u, {0.05f, 0.03f, 0.03f, 0.93f});
@@ -214,12 +254,26 @@ void DrawLobby(const LobbyScreen& l)
         Say(words[i], kTextFont, !here ? L"Waiting for a friend..." : hosting ? L"Host" : L"Ready", x + w / 2, y + 216 * u, 24 * u,
             here ? kGold : kPale);
     }
-    Say(line, kTextFont, Wide(l.line), mid, 546 * u, 28 * u, kPaper, static_cast<int>(900 * u));
-    if (l.host && !l.friendIn && !l.password.empty())
-        Say(secret, kTextFont, L"Password to join:  " + Wide(l.password), mid, 588 * u, 24 * u, kPale);
     std::vector<Spot> spots = LobbySpots(l);
-    g_picked = (std::min)(g_picked, static_cast<int>(spots.size()) - 1);
-    DrawSpots(spots, g_picked, labels);
+    int lit = Lit(spots);
+    const bool field = spots[0].id == "password", typing = field && g_wording;
+    Say(line, kTextFont, typing ? L"Type a new password, then press Enter. Esc keeps the old one." : Wide(l.line), mid, 534 * u, 28 * u, kPaper,
+        static_cast<int>(900 * u));
+    if (field) {
+        RECT r = On(spots[0]);
+        const float x = static_cast<float>(r.left), y = static_cast<float>(r.top), w = static_cast<float>(r.right - r.left),
+                    h = static_cast<float>(r.bottom - r.top), rim = (std::max)(1.0f, std::floor(2 * u));
+        const bool on = lit == 0 || typing;
+        Fill(x, y, w, h, on ? kGold : Colour{0.42f, 0.33f, 0.18f});
+        Fill(x + rim, y + rim, w - 2 * rim, h - 2 * rim, on ? Colour{0.24f, 0.16f, 0.07f} : Colour{0.10f, 0.07f, 0.05f});
+        const bool blink = GetTickCount64() / 500 % 2 != 0;
+        SayFrom(secret, kTextFont, L"Password:  " + (typing ? g_newWord + (blink ? L"_" : L"") : Wide(l.password)), x + 16 * u, y + 8 * u, 24 * u,
+                kPaper, 440 * u);
+        if (!typing) Say(change, kButtonFont, L"CHANGE", x + w - 64 * u, y + 8 * u, 22 * u, on ? kPaper : kGold);
+        spots.erase(spots.begin());
+        --lit;
+    }
+    DrawSpots(spots, lit, labels);
 }
 
 const wchar_t* StateWord(int state)

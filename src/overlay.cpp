@@ -45,7 +45,7 @@ bool g_unicodeWindow = true;
 JoinScreen g_join;                    // under g_lock
 std::string g_notice;                 // under g_lock
 std::atomic<uint64_t> g_noticeUntil{0};
-std::atomic<bool> g_joinShown{false}, g_joinModal{false}, g_joinError{false};
+std::atomic<bool> g_joinShown{false}, g_joinModal{false}, g_joinError{false}, g_joinLeaves{false};
 bool Rooms();
 std::atomic<uint64_t> g_keysHeldAt{0};
 std::atomic<bool> g_keyTried{false};
@@ -216,6 +216,7 @@ void Act(const std::string& id)
                 OverlaySetStatus("Enter the host's password first");
             } else {
                 SavePassword();
+                if (id == "host") WritePrivateProfileStringW(L"coop", L"hostpassword", g_password.c_str(), g_ini);
                 g_command = id == "host" ? 1 : 2;
                 Log("co-op menu: %s pressed", id.c_str());
             }
@@ -291,6 +292,9 @@ LRESULT CALLBACK WindowProc(HWND w, UINT m, WPARAM wp, LPARAM lp)
         bool press = (m == WM_LBUTTONDOWN || m == WM_LBUTTONDBLCLK) && PtInRect(&b, g_mouse);
         bool fresh = m == WM_KEYDOWN && !(lp & (1 << 30));
         if (fresh && (wp == VK_ESCAPE || (wp == VK_RETURN && g_joinError))) press = true;
+        // On the way to another level Esc is mostly meant for the pause menu.
+        static ULONGLONG escAt = 0;
+        if (press && m == WM_KEYDOWN && g_joinLeaves && GetTickCount64() - escAt > 4000) escAt = GetTickCount64(), press = false;
         if (press) g_command = g_joinError ? 6 : 5;
         if ((m >= WM_MOUSEFIRST && m <= WM_MOUSELAST) || (m >= WM_KEYFIRST && m <= WM_KEYLAST) || m == WM_INPUT)
             return m == WM_INPUT ? DefWindowProcW(w, m, wp, lp) : 0;
@@ -352,7 +356,7 @@ const char kStreakShader[] =
     "struct V { float4 p : SV_Position; float2 u : TEXCOORD0; };"
     "V vs(uint id : SV_VertexID) { V v; v.u = float2(id >> 1, (id & 1) * 2.0 - 1);"
     "  float2 at = lerp(ends.xy, ends.zw, v.u.x) + lerp(side.xy, side.zw, v.u.x) * v.u.y; v.p = float4(at, 0, 1); return v; }"
-    "float4 ps(V v) : SV_Target { float a = saturate(1 - abs(v.u.y)); return kind.x > 0 ? float4(0.25 + a * a * 0.6, 0.45 + a * 0.5, 1, a) : float4(1, 0.82, 0.45, a * v.u.x * 0.9); }";
+    "float4 ps(V v) : SV_Target { float a = saturate(1 - abs(v.u.y)); if (kind.x > 1) return float4(0.3, 0.55, 1, a * a * 0.4); return kind.x > 0 ? float4(0.25 + a * a * 0.6, 0.45 + a * 0.5, 1, a) : float4(1, 0.82, 0.45, a * v.u.x * 0.9); }";
 ID3D11VertexShader* g_streakVs = nullptr;
 ID3D11PixelShader* g_streakPs = nullptr;
 ID3D11Buffer* g_streakEnds = nullptr;
@@ -1092,7 +1096,10 @@ void DrawShots(const FriendTag& t)
     g_context->PSSetShader(g_streakPs, nullptr, 0);
     g_context->VSSetConstantBuffers(0, 1, &g_streakEnds);
     g_context->PSSetConstantBuffers(0, 1, &g_streakEnds);
+    int bolt = 0, shown = 0;
+    static bool flashing = false;
     for (int i = 0; i < t.shotCount; ++i) {
+        bolt += t.shots[i].lightning;
         float x0, y0, d0, x1, y1, d1;
         if (!OnScreen(t.camera, t.shots[i].tail, aspect, x0, y0, d0) || !OnScreen(t.camera, t.shots[i].head, aspect, x1, y1, d1)) continue;
         float dx = (x1 - x0) * g_width, dy = (y1 - y0) * g_height, length = std::sqrt(dx * dx + dy * dy);
@@ -1100,11 +1107,21 @@ void DrawShots(const FriendTag& t)
         // thinner with distance, but never less than a pixel or two
         auto half = [&](float depth) { float p = 900.0f / depth * g_height / 1080; return p < 1.2f ? 1.2f : p > 6 ? 6.0f : p; };
         float nx = dy / length * 2 / g_width, ny = dx / length * 2 / g_height, w0 = half(d0), w1 = half(d1);
-        if (t.shots[i].lightning) w0 *= 1.6f, w1 *= 1.6f;
-        float c[12] = {x0 * 2 - 1, 1 - y0 * 2, x1 * 2 - 1, 1 - y1 * 2, nx * w0, ny * w0, nx * w1, ny * w1, t.shots[i].lightning ? 1.0f : 0.0f};
+        const bool lightning = t.shots[i].lightning;
+        if (lightning) {  // never thinner than the eye catches, with a glow around it
+            const float least = 2.5f * g_height / 1080;
+            w0 = (std::max)(w0, least) * 1.6f, w1 = (std::max)(w1, least) * 1.6f;
+            ++shown;
+            float glow[12] = {x0 * 2 - 1, 1 - y0 * 2, x1 * 2 - 1, 1 - y1 * 2, nx * w0 * 4, ny * w0 * 4, nx * w1 * 4, ny * w1 * 4, 2.0f};
+            g_context->UpdateSubresource(g_streakEnds, 0, nullptr, glow, 0, 0);
+            g_context->Draw(4, 0);
+        }
+        float c[12] = {x0 * 2 - 1, 1 - y0 * 2, x1 * 2 - 1, 1 - y1 * 2, nx * w0, ny * w0, nx * w1, ny * w1, lightning ? 1.0f : 0.0f};
         g_context->UpdateSubresource(g_streakEnds, 0, nullptr, c, 0, 0);
         g_context->Draw(4, 0);
     }
+    if (bolt && !flashing) Log("overlay: your friend's lightning, %d of %d pieces in view", shown, bolt);
+    flashing = bolt > 0;
     g_context->VSSetShader(g_vs, nullptr, 0);
     g_context->PSSetShader(g_ps, nullptr, 0);
 }
@@ -1604,7 +1621,7 @@ void OverlaySetLobby(const LobbyScreen& s)
     std::lock_guard<std::mutex> hold(g_roomLock);
     g_lobby = s;
     bool show = s.show && ArtReady();
-    if (show && !g_lobbyShown) g_picked = 0;
+    if (show && !g_lobbyShown) g_pickAgain = true;
     if (g_lobbyShown.exchange(show) != show && show && g_clipCursor) g_clipCursor(nullptr);
 }
 
@@ -1636,19 +1653,22 @@ void OverlayMenuChoose(const char* what)
         return;
     }
     g_menuTyping = false;
+    if (strcmp(what, "host") == 0) {  // with the host's own password, not the one typed here to join
+        g_command = 1;
+        return;
+    }
     Act(what);
     if (strcmp(what, "new") == 0) SavePassword();
     if (strcmp(what, "copy") == 0) OverlaySetStatus("Password copied");
 }
 
-void OverlayMenuText(int page, std::string& password, std::string& status)
+void OverlayMenuText(int, std::string& password, std::string& status)
 {
-    bool hosting = page == 2;
     std::string plain(g_password.size(), ' ');  // printable ASCII only
     for (size_t i = 0; i < plain.size(); ++i) plain[i] = static_cast<char>(g_password[i]);
     if (g_menuTyping) password = "PASSWORD - " + plain + "_";
     else if (plain.empty()) password = "ENTER PASSWORD";
-    else password = "PASSWORD - " + (hosting ? plain : std::string(plain.size(), '*'));
+    else password = "PASSWORD - " + std::string(plain.size(), '*');
     std::lock_guard<std::mutex> hold(g_lock);
     status = g_status.compare(0, 6, "Enter ") == 0 ? g_status : "";  // only what the player should do; the rest has screens of its own
 }
@@ -1720,6 +1740,7 @@ void OverlaySetJoin(const JoinScreen& n)
     bool opening = n.show && n.blocking && !(o.show && o.blocking);
     o = n;
     g_joinError = n.error;
+    g_joinLeaves = n.button == "LEAVE";
     g_joinShown = n.show;
     g_joinModal = n.show && n.blocking;
     g_joinDirty = true;

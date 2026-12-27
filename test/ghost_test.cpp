@@ -508,12 +508,12 @@ int wmain(int argc, wchar_t** argv)
     check(StreakAt(gun, way, 0, k) && k.tail[0] == 10 && k.head[0] > 10, "a bullet starts at the muzzle");
     check(StreakAt(gun, way, .05f, k) && k.tail[0] > 400 && k.head[0] - k.tail[0] < 261, "flies on");
     check(!StreakAt(gun, way, .5f, k), "and is gone");
-    Streak bolt[32];
-    int pieces = BoltAt(gun, way, .3f, bolt, 32);
+    Streak bolt[kMostStreaks];
+    int pieces = BoltAt(gun, way, .3f, bolt, kMostStreaks);
     bool joined = pieces > 4 && bolt[0].tail[0] == gun[0];
-    for (int i = 1; i < pieces; ++i) joined &= memcmp(bolt[i].tail, bolt[i - 1].head, 12) == 0;
+    for (int i = 1; i < pieces; ++i) joined &= memcmp(bolt[i].tail, i == pieces / 2 ? gun : bolt[i - 1].head, 12) == 0;
     check(joined && bolt[pieces - 1].head[0] > 800, "a plasmid's bolt goes from the hand to far away in one piece");
-    check(!BoltAt(gun, way, 1, bolt, 32) && !BoltAt(gun, way, .3f, bolt, 3), "it ends, and never overfills");
+    check(!BoltAt(gun, way, 1, bolt, kMostStreaks) && !BoltAt(gun, way, .3f, bolt, 3), "it ends, and never overfills");
 
     // where the sign goes
     Camera cam = {{0, 0, 0}, {0, 0, 0}, 75};

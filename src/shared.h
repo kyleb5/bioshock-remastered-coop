@@ -35,6 +35,21 @@ bool CarryHear(const std::vector<uint8_t>& note);
 void CarryBomb(uint64_t tag, uint32_t object);        // a bomb both games have in the air; game thread
 uint64_t CarryWants();                                // one the friend holds that is not here; 0 for none; game thread
 
+// What a player fires that takes time to fly; the threads as with the enemies.
+void PropsPrepare(bool together);                     // decoys, traps, swarms, water; props.cpp
+void PropsBegins(uint32_t function, uint32_t self);
+void PropsFrame();
+void PropsBeforeSave();
+void PropsTalk(uint64_t now, const NoteSender& send);
+bool PropsHear(const std::vector<uint8_t>& note);
+void FlightPrepare(bool together);
+void FlightBegins(uint32_t projectile);               // game thread, as each one is made
+void FlightFrame(float seconds);
+void FlightBeforeSave();
+void FlightTalk(const NoteSender& send);
+bool FlightHear(const std::vector<uint8_t>& note);
+int FlightTrails(struct Streak* out, int most);       // any thread
+
 // A player out of health waits for the friend instead of dying; see downed.h.
 void DownedPrepare(bool present, const float at[3], const int turn[3], uint8_t life, bool stopped);
 void DownedFrame(float seconds, bool inSight);  // inSight: nothing between the player and the friend
@@ -42,6 +57,8 @@ bool DownedUse(uint32_t function);  // game thread, as each script function star
 bool DownedMayHelp();               // the friend is down and within reach
 void DownedGetUp();                                        // game thread
 void DownedMove(uint32_t function, uint32_t controller);   // game thread, as each script function starts
+void DownedOff();                 // game thread: switched off after faults
+void DownedHolding(uint8_t weapon);
 uint8_t DownedLife();                                      // for the friend to know
 int DownedHelpDone();               // percent of helping them up; 0 while the use key is not held
 bool DownedWatchClose();            // watching from so near that the friend's body would fill the view
@@ -73,6 +90,10 @@ bool TravelBegins(uint32_t function, uint32_t level, uint32_t locals);
 
 // The level's scripts: doors, quests, scenes, whatever a player sets off.
 void StoryPrepare(bool together, const float friendAt[3], int friendYaw);
+bool ThingsSettled();  // both have been in this level for a while
+// The friend's game has all that was found until now. For the one who arrives in it:
+// what they found while the copy was made is in neither game yet.
+void FindsMark(bool arriving = false);
 void StoryMark();  // the world is about to be copied for a friend
 void StoryFrame();
 bool StoryBrought();  // once: this player was just taken to the friend for a scene

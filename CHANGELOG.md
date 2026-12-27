@@ -2,6 +2,71 @@
 
 Both players need the same version.
 
+## 0.29
+
+- Travelling is faster when both players pull the lever: the level is no longer loaded twice.
+- Bodies end up closer to the same place in both games.
+- Enemies' bombs that could not be made in the friend's game are tried again a little higher.
+- The joining player no longer gets the host's health, EVE and empty slots.
+- More fixes for doors that could lock one player out, for things going missing on joining again, and for story gifts,
+  which now go to each player.
+- An error in one shared part is written to the log with its place in the code.
+
+These were checked with two copies on one PC, or only by the automatic tests. Not yet played on two PCs.
+
+## 0.28
+
+- A Little Sister's rescue starts for both players at once.
+
+## 0.27
+
+- The joining player's hits on enemies keep counting after one side starts over.
+- An error in one shared part, such as enemies, no longer switches off the others.
+- A door unlocked in one game is unlocked in the other too.
+- Hacked machines, opened safes and smashed health stations are told again, in case the friend was still loading.
+
+## 0.26
+
+- Both players see decoys, cyclone traps, insect swarms, electrified water and Security Bullseye.
+- Little Sisters, flying robots and hacked robots that only one game had are brought to the other.
+- Flying robots power down and take off in both games.
+
+## 0.25
+
+- Enemies moved to keep the games alike walk instead of gliding.
+
+## 0.24
+
+- The two games compare enemies, broken things and doors, and put right what was missed.
+
+## 0.23
+
+- A photo's score closes by itself after a moment while the friend plays on.
+- Spider Splicers are no longer pulled about while they climb and leap.
+
+## 0.22
+
+- The friend's rockets, grenades, mines and crossbow bolts can be seen, with the blast in the right place.
+- Enemies in a fight face the same way in both games.
+
+## 0.21
+
+- Turrets and cameras are destroyed in both games at once.
+
+## 0.20
+
+- The friend's lightning is easier to see.
+
+## 0.19
+
+- Enemies stay frozen, shocked or enraged for as long in both games.
+
+## 0.18
+
+- START CO-OP opens the lobby at once. The password is shown and changed there.
+- LOAD GAME is now called LOAD GAME FROM SAVE.
+- When the versions differ, both players are told whose is out of date.
+
 ## 0.17
 
 - Objects held and thrown with Telekinesis move the same in the friend's game.

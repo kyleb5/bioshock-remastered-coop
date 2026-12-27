@@ -5,9 +5,9 @@
 ## Host a game
 
 1. On the main menu choose **CO-OP**, then **START CO-OP**.
-2. Choose a password, then **START HOSTING**. The co-op lobby opens.
-3. Choose **INVITE A FRIEND** and pick a Steam friend, or tell them the password shown in the lobby.
-4. When they are in, choose **NEW GAME**, **CONTINUE** or **LOAD GAME**.
+2. The co-op lobby opens and shows the password. Choose it to change it.
+3. Choose **INVITE A FRIEND** and pick a Steam friend, or tell them the password.
+4. When they are in, choose **NEW GAME**, **CONTINUE** or **LOAD GAME FROM SAVE**.
 
 ![The co-op lobby, seen by the joining player](images/lobby.jpg)
 
@@ -25,7 +25,9 @@ The host's level is sent to you, which can take a moment. If the host has not st
 
 | Shared by both | Each player's own |
 |---|---|
-| Enemies: place, health, death | Weapons and ammo |
+| Enemies: place, health, death, frozen or shocked | Weapons and ammo |
+| Turrets, cameras and flying robots | |
+| Decoys, traps and insect swarms, as something you both see | |
 | Story steps, scenes, doors, alarms | Health, EVE and first aid kits |
 | Audio diaries, also when played | Money and ADAM |
 | Plasmids and tonics found lying around | Plasmids and tonics bought with ADAM |

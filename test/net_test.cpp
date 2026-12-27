@@ -40,6 +40,7 @@ bool friends = true;
 int dialogs = 0;
 std::string presence;
 bool cut = false;  // simulates a dead connection
+uint16_t guestVersion = 0, hostVersion = 0;
 
 User& Get(void* p) { return *static_cast<User*>(p); }
 
@@ -103,6 +104,9 @@ bool __cdecl SendFn(void* s, uint64_t to, const void* d, uint32_t n, int type, i
     if (type == 0 && sent % 4 == 0) return true;  // lose some unreliable ones
     User& target = to == host.id ? host : guest;
     Packet p{Get(s).id, channel, std::string(static_cast<const char*>(d), n)};
+    // as if the friend had another version: the number follows the four bytes that mark a message
+    if (guestVersion && p.from == guest.id && p.data.size() >= 8) memcpy(&p.data[4], &guestVersion, 2);
+    if (hostVersion && p.from == host.id && p.data.size() >= 8) memcpy(&p.data[4], &hostVersion, 2);
     target.inbox.push_back(p);
     if (type == 0 && sent % 5 == 0) target.inbox.push_front(p);  // duplicate, out of order
     return true;
@@ -363,6 +367,23 @@ int main()
     current = &g.user; g.link.JoinLobby(kLobby);
     Run(h, g, 60);
     Check(g.session.Why() == Fail::WrongPassword, "a wrong password is told apart");
+    // Each message is given another version on its way, so each player sees the other as older or newer.
+    auto versions = [&](uint16_t guests, uint16_t hosts, Fail told, bool older, const char* what) {
+        Fresh(h, g, "little-fish", "little-fish");
+        bool said = false;
+        h.session.TakeMisfit(said);
+        guestVersion = guests, hostVersion = hosts;
+        current = &h.user; h.link.Host(tag);
+        Run(h, g, 3);
+        current = &g.user; g.link.JoinLobby(kLobby);
+        Run(h, g, 60);
+        const bool toldHost = h.session.TakeMisfit(said);
+        Check(!g.session.Connected() && !h.session.Connected() && g.session.Why() == told && toldHost && said == older, what);
+        Check(!h.session.TakeMisfit(said), "the host is told once");
+        guestVersion = hostVersion = 0;
+    };
+    versions(16, 60000, Fail::YouOlder, true, "a friend with an older version is refused, and both know whose is older");
+    versions(60000, 16, Fail::FriendOlder, false, "the same with an older host");
     Fresh(h, g, "little-fish", "other");
     current = &h.user; h.link.Host(tag);
     Run(h, g, 3);
@@ -371,6 +392,20 @@ int main()
     Check(g.link.attempt == tries + 1 && g.link.Where() == Link::Way::Searching, "a try starts by searching");
     Run(h, g, 10);
     Check(g.link.fail == Fail::NoGame, "no game with that password is told apart");
+    // the host changes the password while the lobby is open
+    Fresh(h, g, "little-fish", "big-fish");
+    current = &h.user; h.link.Host(tag);
+    Run(h, g, 3);
+    const uint64_t sameLobby = h.link.LobbyId();
+    const std::string newTag = DeriveFromPassword("big-fish", "lobby-tag");
+    h.session.SetPassword("big-fish"), h.link.Retag(newTag);
+    Check(lobbyTag == newTag && h.link.LobbyId() == sameLobby && sameLobby, "a new password keeps the lobby, so invites stay good");
+    current = &g.user; g.link.Join(tag);
+    Run(h, g, 10);
+    Check(g.link.fail == Fail::NoGame, "the old password finds nothing any more");
+    current = &g.user; g.link.Join(newTag);
+    Run(h, g, 60);
+    Check(h.session.Connected() && g.session.Connected(), "the new password lets a friend in");
     Fresh(h, g, "little-fish", "little-fish");
     current = &h.user; h.link.Host(tag);
     Run(h, g, 3);
@@ -395,6 +430,10 @@ int main()
     current = &h.user; h.session.Stop();
     Run(h, g, 5);
     Check(g.session.Why() == Fail::HostLeft || g.link.fail == Fail::HostLeft, "the host leaving is told apart");
+    ++g.link.attempt;
+    Check(g.session.Why() == Fail::None, "a new invite does not start with the old failure");
+    Run(h, g, 2);
+    Check(g.session.Why() == Fail::None, "nor find it again a moment later");
 
     // what the joining player sees
     JoinFlow f;

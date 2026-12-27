@@ -156,6 +156,13 @@ void SteamLink::Host(const std::string& tag)
     Await(api_.CreateLobby(matchmaking_, kInvisible, 2), 513, 16, Step::Creating, "create a lobby");
 }
 
+void SteamLink::Retag(const std::string& tag)
+{
+    if (!host_ || step_ == Step::Off) return;
+    tag_ = tag;  // a lobby still being made gets it when it is there
+    if (lobby_) api_.SetLobbyData(matchmaking_, lobby_, "bscoop", tag_.c_str());
+}
+
 void SteamLink::Join(const std::string& tag)
 {
     Leave();

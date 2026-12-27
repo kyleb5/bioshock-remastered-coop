@@ -102,28 +102,19 @@ holder['Slot0']['_visible'] = False
 before = labels()
 check(choose(cp.COOP) == 'returned' and shown() == ['START CO-OP', 'JOIN CO-OP', 'BACK'], 'CO-OP shows Start and Join %s' % shown())
 check(walk(True, 3) == [0, 1, 2, 0] and walk(False, 3) == [0, 2, 1, 0], 'arrows on the first page')
-choose(0)
-check(root['bsPage'] == cp.HOSTING and 'START HOSTING' in shown(), 'Start Co-op opens the hosting page')
-root['selectorPos'] = 0
-check(shown() == ['PASSWORD', 'START HOSTING', 'BACK'], 'hosting page %s' % shown())
-check(walk(True, 3) == [0, 1, 2, 0], 'arrows on the hosting page')
-check(walk(False, 3) == [0, 2, 1, 0], 'arrows up on the hosting page')
-root['bsPw'] = 'ENTER PASSWORD'
-check(choose(1) == 'returned' and [t for u, t in sent] == ['do host'], 'hosting works without typing a password')
-root['bsPw'] = 'PASSWORD - abc'
 for has_save in (False, True):
     root['bsV0'] = has_save
-    check(choose(1) == 'returned' and [t for u, t in sent] == ['do saved', 'do host'][not has_save:] and root['bsPage'] == cp.HOSTING,
-          'Start Hosting opens the lobby%s' % (', with a game to continue' if has_save else ''))
+    check(choose(0) == 'returned' and [t for u, t in sent] == ['do saved', 'do host'][not has_save:] and root['bsPage'] == cp.MAIN,
+          'Start Co-op opens the lobby at once%s' % (', with a game to continue' if has_save else ''))
 for windowed, does in ((False, ['SwitchToDifficultyScreen']), (True, ['SetLastScreen', 'SwitchDirectlyToDifficultyScreen'])):
-    if not root['bsPage']: choose(cp.COOP); choose(0)
+    if not root['bsPage']: choose(cp.COOP)
     root['isWindowed'] = windowed; root['bsGo'] = 'new'; sent.clear(); tick()
     check([t for u, t in sent][-len(does):] == does, 'a new game asks for the difficulty%s' % (' in a window' if windowed else ''))
 root['isWindowed'] = False
 for word, entry, does in (('continue', 0, ['Command=PlayFrontEndSound 5', 'Command=PlayMovie FadeOut', 'gotoAndPlay']),
                           ('new', 1, ['Command=SELECTEDNEWGAME', 'SwitchToDifficultyScreen']),
                           ('load', 2, ['FSCommand:SelectedLoadGameFromFrontEnd', 'SwitchToStartLoadScreen'])):
-    if not root['bsPage']: choose(cp.COOP); choose(0)
+    if not root['bsPage']: choose(cp.COOP)
     root['bsGo'] = word; sent.clear(); tick()
     check([t or u for u, t in sent][-len(does):] == does and root['selectorPos'] == entry and root['bsPage'] == 0 and labels() == before and root['bsGo'] == '', 'the lobby has the menu do "%s"' % word)
     sent.clear(); tick()
@@ -132,7 +123,7 @@ root['bsGo'] = 'fresh2'; sent.clear(); tick()
 check([t or u for u, t in sent] == ['poll0', 'Command=LeftMainMenu', 'Command=SELECTEDNEWGAME', 'Command=SetMouseVisibility FALSE', 'FSCommand:HardModeSelected',
       'Event=UIStartedNewGame, Tag=', 'Command=PlayMovie FadeOut', 'Command=open 0-lighthouse', 'FSCommand:BeganGameFromFrontEnd'], 'a friend starts a new game on the same difficulty')
 root['selectorPos'] = 0; holder['Slot0']['_visible'] = False
-choose(cp.COOP); choose(0); root['bsPw'] = 'PASSWORD - abc'
+choose(cp.COOP); choose(1)
 choose(2); check(root['bsPage'] == cp.MAIN and shown()[0] == 'START CO-OP', 'BACK returns to Start/Join')
 choose(1)
 check(shown() == ['PASSWORD', 'CONNECT', 'BACK', ''], 'Join page %s' % shown())
@@ -146,13 +137,13 @@ check(not holder['Slot0']['_visible'] and holder['Slot7']['_visible'] and holder
       and root['selectorPos'] == cp.COOP and root['TopSelectionActive'] is False, 'menu restored')
 choose(cp.COOP); choose(2)
 check(root['bsPage'] == 0 and labels() == before, 'BACK on the first page restores the menu')
-choose(cp.COOP); choose(0)
+choose(cp.COOP); choose(1)
 holder['Slot0'].frame = 1; redraw(holder['Slot1'])            # the game moves the highlight
 tick()
-check(holder['Slot1']['bsb']['text'] == 'START HOSTING', 'words come back after the highlight moves')
-root['bsPw'] = 'PASSWORD - abc'; root['bsSt'] = 'HOSTING'; sent.clear(); tick()
-check(holder['Slot0']['bsb']['text'] == 'PASSWORD - abc' and 'HOSTING' not in shown(), 'password from the mod is shown, no status line when hosting')
-check(sent == [('FSCommand:BsCoop', 'poll2')], 'the page keeps asking the mod')
+check(holder['Slot1']['bsb']['text'] == 'CONNECT', 'words come back after the highlight moves')
+root['bsPw'] = 'PASSWORD - abc'; root['bsSt'] = 'Enter it first'; sent.clear(); tick()
+check(holder['Slot0']['bsb']['text'] == 'PASSWORD - abc' and 'Enter it first' in shown(), 'password and status from the mod are shown')
+check(sent == [('FSCommand:BsCoop', 'poll3')], 'the page keeps asking the mod')
 
 # The pause menu: the same list shape, with INVITE FRIEND as the added entry.
 for frame_no in cp.PAUSE_FRAMES:

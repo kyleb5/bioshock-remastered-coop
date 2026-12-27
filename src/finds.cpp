@@ -24,13 +24,14 @@ Field g_f[kFields] = {{"ShockPlayer", "CurrentlyPlayingLogType", 0}, {"ShockPlay
                       {"ShockPlayer", "PlasmidManager", 0}, {"PlasmidManager", "Tracks", 0}, {"PlasmidTrack", "UnlockedSlots", 0},
                       {"PlasmidTrack", "Plasmids", 0}, {"Actor", "LifeSpan", 0}, {"ShockPlayer", "disableInventoryWarnings", 0}};
 struct Bit { const char* path; Field field; uint32_t mask; };
-enum { kMachineHacked, kSafeHacked, kSafeOpen, kKeypadOpen, kShown, kBits };
+enum { kMachineHacked, kSafeHacked, kSafeOpen, kKeypadOpen, kShown, kBoxOpen, kBits };
 Bit g_bit[kBits] = {{"ShockGame.ShockMachine.bIsHacked", {"ShockMachine", "bIsHacked", 0}, 0}, {"ShockGame.SecurityCrate.bIsHacked", {"SecurityCrate", "bIsHacked", 0}, 0},
                     {"ShockGame.SecurityCrate.bIsUnlocked", {"SecurityCrate", "bIsUnlocked", 0}, 0}, {"ShockGame.KeypadContainer.IsUnlocked", {"KeypadContainer", "IsUnlocked", 0}, 0},
-                    {"VengeanceShared.ReactiveActor.bShowHudElements", {"ReactiveActor", "bShowHudElements", 0}, 0}};
-enum { cGive, cUsed, cPlayAt, cHas, cAdd, cEquip, cTrackOf, cOpen, cKeypad, cEffect, cGood, kCalls };
+                    {"VengeanceShared.ReactiveActor.bShowHudElements", {"ReactiveActor", "bShowHudElements", 0}, 0},
+                    {"ShockGame.AnimatedContainer.bIsOpened", {"AnimatedContainer", "bIsOpened", 0}, 0}};
+enum { cGive, cUsed, cPlayAt, cHas, cAdd, cEquip, cTrackOf, cOpen, cKeypad, cEffect, cGood, cIsBroken, cSmash, kCalls };
 const char* const kCallNames[kCalls] = {"GiveItemClass", "OnUsed", "PlayLogEntryAtIndex", "IsPlasmidAvailable", "AddAvailablePlasmid", "EquipPlasmid",
-                                        "GetTrackForPlasmid", "Open", "KeypadUsed", "TriggerEffectEvent", "HackSucceeded"};
+                                        "GetTrackForPlasmid", "Open", "KeypadUsed", "TriggerEffectEvent", "HackSucceeded", "IsBroken", "TakeScriptedDamage"};
 int g_call[kCalls];
 
 std::mutex g_lock;
@@ -40,6 +41,14 @@ uint64_t g_togetherAt = 0;
 // Only the game's thread:
 bool g_byFriend = false;                // what goes on now is the friend's doing
 uint32_t g_pickup = 0, g_playing = 0;   // being picked up in this frame; the diary asked for last
+std::map<uint32_t, uint64_t> g_smashed; // health stations the friend broke, and when
+struct Station { uint32_t object, cls; int suffix; char kind; uint64_t id; bool known, on; int heard; };  // whatever is hacked, opened or smashed for good
+std::vector<Station> g_found, g_stations;  // the first is handed over under the lock
+bool g_foundNew = false;
+struct State { char kind; uint64_t id; };
+std::vector<State> g_states, g_there;      // as it is here, and as the friend tells
+size_t g_statesNext = 0;
+uint64_t g_statesAt = 0;
 std::map<uint32_t, uint64_t> g_heard;   // diaries played for the friend, and when
 
 uint32_t Get(uint32_t at) { uint32_t v = 0; Peek(&v, at, 4); return v; }
@@ -63,7 +72,9 @@ uint32_t Twin(const std::string& which)
 void Tell(const std::string& what)
 {
     std::lock_guard<std::mutex> hold(g_lock);
-    if (!g_together || g_byFriend || what.size() > 400 || g_tell.size() > 50) return;
+    // What is found while the friend is loading or gone for a moment is kept for them.
+    if (g_byFriend || what.size() > 400 || g_tell.size() >= 200 || (!g_together && what[0] == 'P')) return;
+    for (const std::string& t : g_tell) if (t == what) return;
     g_tell.push_back(what);
     Log("finds: %s", what.c_str());
 }
@@ -153,6 +164,16 @@ void Do(uint32_t player, const std::string& what)
     } else if (kind == 'K' && IsKind(o, "KeypadContainer")) {
         if (Is(o, kKeypadOpen)) return;
         ScriptCall(o, g_call[cKeypad], Code().Bool(true));
+    } else if (kind == 'B' && IsKind(o, "HealthStation")) {  // each takes their own hypos out of it
+        uint32_t broken = 0;
+        ScriptCall(o, g_call[cIsBroken], Code(), &broken);
+        if (broken & 1) return;
+        g_smashed[o] = GetTickCount64();
+        ScriptCall(o, g_call[cSmash], Code().Byte(18).Float(100000.0f).Float(1.0f).Object(0));
+        return Log("finds: health station smashed by your friend, %s", first.c_str());
+    } else if (kind == 'C' && IsKind(o, "AnimatedContainer")) {
+        if (!Is(o, kBoxOpen)) ScriptCall(o, g_call[cOpen], Code());
+        return;
     } else return;
     Log("finds: opened or hacked by your friend, %s", first.c_str());
 }
@@ -203,10 +224,30 @@ void FindsPrepare(bool together)
             g_watch[i] = FindObject("Function", kWatch[i]);
             if (!g_watch[i]) Log("finds: %s not found", kWatch[i]);
         }
+        std::vector<Station> found;
+        Field level = {"Actor", "XLevel", 0};
+        FindFields(&level, 1);
+        for (uint32_t i = 0; level.at && i < 400000; ++i) {
+            const uint32_t o = ObjectAt(i);
+            if (!o || !ClassOf(o)) continue;
+            std::string kinds;
+            if (IsKind(o, "ShockMachine")) kinds = IsKind(o, "SecurityStation") ? "" : IsKind(o, "HealthStation") ? "HB" : "H";
+            else if (IsKind(o, "KeypadContainer")) kinds = "K";
+            else if (IsKind(o, "AnimatedContainer") && !IsKind(o, "DeadBodyContainer")) kinds = IsKind(o, "SecurityCrate") ? "S" : "C";
+            if (kinds.empty() || Get(o + level.at) != Get(player + level.at)) continue;
+            uint64_t id = 14695981039346656037ull;
+            for (char c : Which(o)) id = (id ^ static_cast<uint8_t>(c >= 'A' && c <= 'Z' ? c + 32 : c)) * 1099511628211ull;
+            for (char k : kinds) found.push_back({o, ClassOf(o), NameSuffix(o), k, id, false, false, 0});
+        }
+        Log("finds: %u things here that can be hacked, opened or smashed", static_cast<unsigned>(found.size()));
+        std::lock_guard<std::mutex> hold(g_lock);
+        g_found.swap(found), g_foundNew = true;
+        g_states.clear(), g_there.clear();
+        // The rest was in the level before; a diary or a plasmid is still news.
+        for (size_t i = g_tell.size(); i--;) if (g_tell[i][0] != 'I') g_tell.erase(g_tell.begin() + i);
         g_ready = all;
     }
     std::lock_guard<std::mutex> hold(g_lock);
-    if (!together) g_tell.clear();
     if (together) g_togetherAt = GetTickCount64();
     else if (GetTickCount64() - g_togetherAt > 60000) g_do.clear();
     g_together = together;
@@ -232,16 +273,72 @@ void FindsFrame()
     std::vector<std::string> todo;
     {
         std::lock_guard<std::mutex> hold(g_lock);
+        if (g_foundNew) g_stations.swap(g_found), g_found.clear(), g_smashed.clear(), g_foundNew = false;
         if (!g_do.empty() && !DownedLife()) todo.swap(g_do);
     }
-    g_byFriend = true;
+    static uint64_t looked = 0;
+    if (GetTickCount64() - looked > 500 && g_call[cIsBroken] > 0) {
+        looked = GetTickCount64();
+        const bool settled = ThingsSettled();
+        std::vector<State> on, there;
+        {
+            std::lock_guard<std::mutex> hold(g_lock);
+            there.swap(g_there);
+        }
+        for (Station& s : g_stations) {
+            if (ClassOf(s.object) != s.cls || NameSuffix(s.object) != s.suffix) continue;
+            bool now_ = false;
+            if (s.kind == 'B') {
+                uint32_t broken = 0;
+                ScriptCall(s.object, g_call[cIsBroken], Code(), &broken);
+                now_ = (broken & 1) != 0;
+                if (s.known && now_ && !s.on && !g_smashed.count(s.object)) Tell("B" + Which(s.object));
+            } else if (s.kind == 'C') {
+                now_ = Is(s.object, kBoxOpen);
+                if (s.known && now_ && !s.on) Tell("C" + Which(s.object));
+            } else {
+                now_ = s.kind == 'H' ? Is(s.object, kMachineHacked) : s.kind == 'S' ? Is(s.object, kSafeHacked) || Is(s.object, kSafeOpen) : Is(s.object, kKeypadOpen);
+            }
+            s.known = true, s.on = now_;
+            if (now_) { s.heard = 0, on.push_back({s.kind, s.id}); continue; }
+            if (!settled) { s.heard = 0; continue; }
+            for (const State& t : there)
+                if (t.kind == s.kind && t.id == s.id && ++s.heard >= 2 && s.heard < 6) {  // twice: the first word may just be on its way
+                    todo.push_back(s.kind + Which(s.object));
+                    if (s.kind != 'C') Log("drift: %s is so for your friend, not here", todo.back().c_str());
+                }
+        }
+        std::lock_guard<std::mutex> hold(g_lock);
+        g_states.swap(on);
+    }
+    Meanwhile<bool> theirs(g_byFriend, true);
     for (const std::string& s : todo) Do(player, s);
-    g_byFriend = false;
+}
+
+void FindsMark(bool arriving)
+{
+    std::lock_guard<std::mutex> hold(g_lock);
+    for (size_t i = g_tell.size(); i--;) if (!arriving || g_tell[i][0] != 'I') g_tell.erase(g_tell.begin() + i);
+    if (!arriving || g_tell.empty()) return;
+    Log("finds: %u found while the host was loading, still told of", static_cast<unsigned>(g_tell.size()));
+    for (const std::string& t : g_tell) if (g_do.size() < 50) g_do.push_back(t);
 }
 
 void FindsTalk(const NoteSender& send)
 {
+    const bool settled = ThingsSettled();
     std::lock_guard<std::mutex> hold(g_lock);
+    if (!g_together) return;
+    if (settled && !g_states.empty() && GetTickCount64() - g_statesAt > 5000) {
+        g_statesAt = GetTickCount64();
+        std::vector<uint8_t> note(1, 'U');
+        for (size_t i = 0; i < 100 && i < g_states.size(); ++i) {
+            const State& s = g_states[g_statesNext++ % g_states.size()];
+            note.push_back(static_cast<uint8_t>(s.kind));
+            note.insert(note.end(), reinterpret_cast<const uint8_t*>(&s.id), reinterpret_cast<const uint8_t*>(&s.id) + 8);
+        }
+        send(note, false);
+    }
     while (!g_tell.empty()) {
         std::vector<uint8_t> note(1, 'G');
         note.insert(note.end(), g_tell.front().begin(), g_tell.front().end());
@@ -252,6 +349,16 @@ void FindsTalk(const NoteSender& send)
 
 bool FindsHear(const std::vector<uint8_t>& note)
 {
+    if (!note.empty() && note[0] == 'U') {
+        const bool settled = ThingsSettled();
+        std::lock_guard<std::mutex> hold(g_lock);
+        for (size_t at = 1; settled && at + 9 <= note.size() && g_there.size() < 300; at += 9) {
+            State s = {static_cast<char>(note[at]), 0};
+            memcpy(&s.id, &note[at + 1], 8);
+            g_there.push_back(s);
+        }
+        return true;
+    }
     if (note.empty() || note[0] != 'G') return false;
     if (note.size() < 3 || note.size() > 420) return true;
     std::string what(note.begin() + 1, note.end());

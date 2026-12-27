@@ -6,7 +6,7 @@
 
 enum class Fail : uint8_t {
     None, NoGame, WrongPassword, OtherVersion, Full, Closed, Refused, Steam, SteamSilent, NoAnswer,
-    HostLeft, Lost, Damaged, HostSave, Backup, Load, GameBuild, kCount
+    HostLeft, Lost, Damaged, HostSave, Backup, Load, GameBuild, YouOlder, FriendOlder, kCount
 };
 
 struct FailText { const char* title; const char* help; };
@@ -30,6 +30,8 @@ inline FailText Explain(Fail f)
         {"Your saves could not be backed up", "Nothing was loaded or changed. Check your free disk space."},
         {"The level did not load", "Go to the main menu and try joining again."},
         {"This game version is not supported", "The co-op mod was made for a different BioShock Remastered update."},
+        {"Your co-op mod is out of date", "Your friend has a newer version. Install the newest one, then join again."},
+        {"Your friend's co-op mod is out of date", "You have a newer version. Your friend needs to install the newest one."},
     };
     static_assert(sizeof texts / sizeof *texts == static_cast<size_t>(Fail::kCount), "one text for each");
     return texts[f < Fail::kCount ? static_cast<size_t>(f) : 0];

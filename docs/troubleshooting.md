@@ -28,6 +28,8 @@ The joining screen shows a code such as `BC-02`. A number after it, as in `BC-06
 | BC-14 | Your saves could not be backed up | Nothing was changed. Check your free disk space. |
 | BC-15 | The level did not load | Go to the main menu and join again. |
 | BC-16 | This game version is not supported | The mod was made for a different update of the game. |
+| BC-17 | Your co-op mod is out of date | Install the newest version, then join again. |
+| BC-18 | Your friend's co-op mod is out of date | Your friend installs the newest version. |
 
 ## Other problems
 
@@ -46,6 +48,8 @@ Open an [issue](https://github.com/kyleb5/bioshock-remastered-coop/issues) with:
 - the mod version, and who hosted
 - the level, and what each of you saw
 - the time it happened, as exactly as you can
+- if the game crashed: the newest `BioshockHD.exe` file in `%LOCALAPPDATA%\CrashDumps`, if there is one. Say that you have
+  it, but do not post it: it can contain private data.
 - `bscoop.log` from **both** PCs, from the game's `Build\Final` folder. Copy it **before you start BioShock again**.
 
 Read the log before you post it: it contains your friend's Steam name. Never post `bscoop.ini`, which

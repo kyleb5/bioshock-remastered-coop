@@ -254,6 +254,17 @@ int main(int argc, char** argv)
     };
     int across = lit(-100, -60, 100, -60), back = lit(100, -60, -100, -60), down = lit(0, -20, 0, -120), slant = lit(-100, -120, 60, -30);
     printf("      bullet pixels: %d %d %d %d\n", across, back, down, slant);
+    {   // the friend's lightning, from the side and going away
+        const std::vector<unsigned> before = (sign.shotCount = 0, Frame());
+        const float hand[3] = {500, -200, -20}, off[3] = {0.5f, 0.86f, 0};
+        sign.shotCount = BoltAt(hand, off, 0.3f, sign.shots, kMostStreaks, 1500);
+        const std::vector<unsigned> after = Frame("bolt.bmp");
+        int n = 0;
+        for (size_t i = 0; i < after.size(); ++i) n += after[i] != before[i];
+        printf("      lightning pixels: %d\n", n);
+        Check(sign.shotCount > 20 && n > 3000, "the friend's lightning is easy to see");
+        sign.shotCount = 0;
+    }
     Check(across > 200 && back > 200 && down > 80 && slant > 150 && across < 6000, "a bullet's streak is drawn whichever way it flies");
     sign.camera.rotation[1] = 32768;
     Check(lit(-100, -60, 100, -60) == 0, "and not when it is behind you");
@@ -320,8 +331,26 @@ int main(int argc, char** argv)
         pressed("leavelobby", "leavelobby");
         SendMessageW(window, WM_KEYDOWN, VK_ESCAPE, 1);
         Check(!taken(), "Escape does not leave the lobby by itself");
-        SendMessageW(window, WM_KEYDOWN, VK_DOWN, 1);
-        SendMessageW(window, WM_KEYDOWN, VK_RETURN, 1);
+        auto key = [&](WPARAM k) { SendMessageW(window, WM_KEYDOWN, k, 1 | static_cast<LPARAM>(MapVirtualKeyW(static_cast<UINT>(k), 0)) << 16); };
+        key(VK_DOWN);
+        key(VK_RETURN);
+        Check(!taken(), "choosing the password row only starts typing");
+        for (char c : {'F', 'I', 'S', 'H', '7', '8'}) key(c);
+        key(VK_BACK);
+        Frame();
+        Frame("lobby_typing.bmp");
+        key(VK_ESCAPE);
+        Check(!taken(), "Escape keeps the old password");
+        key(VK_RETURN);
+        key(VK_RETURN);
+        Check(!taken(), "an empty one is not taken");
+        click("password");
+        for (char c : {'F', 'I', 'S', 'H', '7'}) key(c);
+        key(VK_RETURN);
+        const char* word = taken();
+        Check(word && !_stricmp(word, "password:fish7"), "a new password goes to the mod");
+        key(VK_DOWN);
+        key(VK_RETURN);
         const char* first = taken();
         Check(first && !strcmp(first, "invite"), "the arrow keys go round");
         l.friendIn = true, l.friendName = "Guesty McGuestface the Third", l.friendId = 2, l.line = "Pick how to start. You go in together.";

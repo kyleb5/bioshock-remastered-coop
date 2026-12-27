@@ -67,6 +67,16 @@ int main()
       { Eyes e; e.b.Fall(); e.Go(0.3f); e.Go(0.02f, false, false); float at = e.v.low; e.Go(0.1f); Check(e.v.low <= at && at > 0 && e.jump < 0.08f, "up again in the middle of falling: no jump");
         e.b.safe = 0; e.b.Fall(); e.Go(2); Check(e.v.low == 1 && e.jump < 0.08f, "and down again from there"); }
       { Eyes e; e.b.Fall(); e.Go(41); Check(e.b.state == LifeBook::Watching && e.v.low == 0 && e.v.haze == 0, "watching the friend: a clear, level view"); } }
+    {   // the score of a photo
+        PhotoLook p;
+        int asked = 0;
+        for (uint64_t t = 1000; t < 2200; t += 16) asked += p.Enough(true, t);
+        Check(!asked, "the score of a photo can be read");
+        for (uint64_t t = 2200; t < 2500; t += 16) asked += p.Enough(true, t);
+        Check(asked == 1, "and is then put away, asked for once");
+        p.Enough(false, 2516);
+        Check(!p.Enough(true, 2532) && !p.Enough(true, 3500) && p.Enough(true, 3900), "the next photo has its own time");
+    }
     {   // a screen is open while the friend plays on
         Shelter a;
         a.Frame(false, 80, 1000);

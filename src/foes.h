@@ -2,6 +2,7 @@
 // Enemies the two games share. Both games think for every enemy; the host's
 // count of its health is the true one, and the game of the player it is busy
 // with says where it stands. This part is only the bookkeeping: no game calls.
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -9,14 +10,17 @@
 #include <map>
 #include <vector>
 
-constexpr uint8_t kPlacedByFriend = 1, kAngry = 2, kDead = 4, kFixed = 8, kHacked = 16, kHackedHere = 32, kOff = 64;  // FoeReport.flags; kHackedHere: by this very player
+constexpr uint8_t kStates4 = 15, kStanceAt = 4, kIsSister = 64, kIsReady = 128;  // FoeReport.states: the four states, then the stance
+constexpr uint8_t kPlacedByFriend = 1, kAngry = 2, kDead = 4, kFixed = 8, kHacked = 16, kHackedHere = 32, kOff = 64, kFellHere = 128;  // FoeReport.flags; kHackedHere: by this very player
 
 #pragma pack(push, 1)
-struct FoeReport { uint64_t id; float at[3]; int16_t yaw; float health; uint8_t flags, states, turns; };
+struct FoeReport { uint64_t id; float at[3]; int16_t yaw; float health; uint8_t flags, states, turns, left[4], marked; };  // left: tenths of a second each state still lasts
 struct FoeHurt { uint32_t number; uint64_t id; float amount; uint8_t kill; };
 #pragma pack(pop)
 
 struct Foe {                    // as it is in this game, this frame
+    bool isBot = false;         // one that flies
+    float byOthers = 0;         // health it lost to other enemies since the last look
     uint64_t id = 0;            // the same in both games
     float at[3] = {};
     int16_t yaw = 0;
@@ -26,19 +30,30 @@ struct Foe {                    // as it is in this game, this frame
     bool acting = false;        // part of a scene that plays out by itself in each game
     bool hacked = false;        // a machine on the players' side
     bool off = false;           // such a bot, switched off with the use key
+    uint8_t stance = 0;         // a Spider Splicer: 0 on its feet, 1 on a wall or ceiling, 2 in a leap
+    bool sister = false;        // a Little Sister: placed like the others, never hurt; health 1 until somebody has chosen
+    bool ready = false;         // she sits there to be harvested or rescued
     bool throws = false;        // a bomb thrower: faces the same way in both games
     uint8_t states = 0;         // on fire, frozen, enraged, shocked: one bit each
+    float left[4] = {};         // for how many seconds more
+    float marked = 0;           // the bots are after it for so long, by Security Bullseye
 };
 
 struct FoeOrder {               // what to do to it in this game
     float health = -1;          // set it to this; below 0 leaves it
     bool kill = false, anger = false, move = false, hack = false;
-    uint8_t states = 0;         // to bring about here
+    bool push = false;          // a dead body: to where it lies in the other game
+    float way[3] = {};          // how fast, and which way
+    uint8_t states = 0;         // to bring about here, or to make last longer
+    float left[4] = {};         // for so many seconds
+    float marked = 0;           // and this
+    bool sleep = false;         // a bot the friend's game has powered down
     bool turn = false;          // switch the bot off, or on again
     float to[3] = {};           // part of the way
     float goal[3] = {};         // where it is in the other game
     int16_t yaw = 0;
     bool turned = false;        // and facing that way
+    float walk = 0;             // its legs stand still while it is moved: walk it, this fast
 };
 
 // The alarm that sends flying bots after a player: both are after the same thing, so
@@ -142,7 +157,7 @@ private:
 #pragma pack(push, 1)
 struct SisterChoice { uint64_t sister; float at[3]; uint8_t harvest; };
 #pragma pack(pop)
-struct Sister { uint32_t object; uint64_t id; float at[3]; bool ready, open; };  // ready: may be chosen now; open: nobody has yet
+struct Sister { uint32_t object; uint64_t id; float at[3]; bool ready, open, onFoot; };  // ready: may be chosen now; open: nobody has yet
 class SisterBook {
 public:
     static constexpr float kNear = 1500;  // from here the player sees it happen
@@ -159,10 +174,21 @@ public:
         if (c.harvest > 1 || waiting_.size() > 8) return false;
         // Chosen here already, or both chose in the same moment: each keeps their own.
         for (const Done& d : done_) if (d.id == c.sister || (now - d.when < 15000 && Apart(d.at, c.at) < 800)) return false;
-        waiting_.push_back({c, now});
+        waiting_.push_back({c, now, false});
         return true;
     }
     bool Waiting() const { return !waiting_.empty(); }
+    // She was chosen for over there and none is here to do it with: she has to be
+    // brought, or this player would get nothing. Once for each.
+    bool Lacks(const std::vector<Sister>& here, uint64_t now, SisterChoice& which)
+    {
+        if (waiting_.empty() || waiting_.front().brought || now - waiting_.front().since < 3000) return false;
+        const Wait& w = waiting_.front();
+        for (const Sister& s : here) if (s.open && (s.id == w.what.sister || Apart(s.at, w.what.at) < 2000)) return false;
+        waiting_.front().brought = true;
+        which = w.what;
+        return true;
+    }
     Go Step(const std::vector<Sister>& here, const Now& me, uint64_t now)
     {
         Go go;
@@ -173,7 +199,7 @@ public:
         if (me.paused) return go;
         const uint64_t waited = now - w.since;
         const Sister* pick = nullptr;
-        for (const Sister& s : here) if (s.id == w.what.sister && s.open && (s.ready || waited > 8000)) pick = &s;
+        for (const Sister& s : here) if (s.id == w.what.sister && s.open && (s.ready || waited > (s.onFoot ? 400u : 8000u))) pick = &s;  // on foot she can be had at once, though she does not sit here yet
         if (!pick) {  // the two games may number them differently
             float best = 2000;
             for (const Sister& s : here) {
@@ -199,7 +225,7 @@ public:
 
 private:
     struct Done { uint64_t id; float at[3]; uint64_t when; };
-    struct Wait { SisterChoice what; uint64_t since; };
+    struct Wait { SisterChoice what; uint64_t since; bool brought; };
     static float Apart(const float a[3], const float b[3]) { return std::sqrt((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2])); }
     void Note(uint64_t id, const float at[3], uint64_t now) { done_.push_back({id, {at[0], at[1], at[2]}, now}); }
     std::vector<Done> done_;
@@ -209,6 +235,8 @@ private:
 
 class FoeBook {
 public:
+    static constexpr uint64_t kTakesOff = 6000;   // for how long a bot switched on is left to rise
+    static constexpr uint64_t kBodyFalls = 8000;  // for how long after a death the two bodies are brought together
     explicit FoeBook(bool host) : host_(host) {}
 
     // One frame: what this game has, and where the two players are. `kin` is null
@@ -221,10 +249,15 @@ public:
         const bool first = !e.known;
         if (first) e.knownAt = now, e.known = true, e.seen = f.health, e.dead = !alive;
         e.seenAt = now;
+        // How fast it goes by itself, apart from being moved.
+        if (!first && seconds > 0) e.own += (std::hypot(f.at[0] - e.stood[0], f.at[1] - e.stood[1]) / seconds - e.own) * (1.0f - std::exp(-6.0f * seconds));
+        memcpy(e.stood, f.at, sizeof e.stood);
 
         // Damage done here since the last frame.
         if (kin && !e.dead) {
             float lost = e.seen - f.health;
+            // What enemies do to each other they do in both games; the host's counts.
+            if (!host_ && alive && lost > 0) lost = (std::max)(0.0f, lost - f.byOthers);
             if (!alive) {
                 e.dead = e.mine = true;
                 if (!host_) Tell(f.id, lost > 0 ? lost : 0, true, now);
@@ -249,6 +282,7 @@ public:
                 o.anger = !f.angry;
             }
             e.hurts.clear();
+            if (alive && e.killed && now - e.killAt > 2000) o.kill = true;  // could not die then: it is dead for the friend
             if (o.kill) o.health = -1, e.dead = true, o.anger = false;
             else if (o.health >= 0) e.seen = o.health;
             Decide(e, f, me, kin, now);
@@ -264,22 +298,43 @@ public:
                 if (want > 0 && std::fabs(want - f.health) > 0.5f) o.health = e.seen = want;
             }
         }
+        if (!host_ && f.fixed && alive && Lost(e, now, 4000)) o.kill = true;  // the host's game has it no more
         if (o.kill) {
             // Some cannot die yet; ask again now and then, not every frame.
-            if (now - e.killAt < 1500 || e.kills >= 4) o.kill = false;
+            if (e.kills && now - e.killAt < (e.kills < 4 ? 1500u : 10000u)) o.kill = false;
             else e.killAt = now, ++e.kills;
         }
         if (o.kill) e.killed = true;
 
         const bool fresh = e.reported && now - e.reportAt < 700;
-        // On fire, frozen, enraged or shocked by the friend: here too, once. It passes in
-        // each game by itself, and counts as new only after it was over in both.
-        if (alive) e.states |= f.states;
-        if (alive && fresh && !(e.report.flags & kDead)) {
-            o.states = e.report.states & ~e.states;
-            e.states = (e.states | o.states) & (e.report.states | f.states);
-        } else {
-            e.states &= f.states;  // no word of it any more: over there
+        // On fire, frozen, enraged or shocked by the friend: here too, and for as long.
+        // It passes in each game by itself; the later end counts.
+        for (int i = 0; i < 4; ++i) {
+            const uint8_t bit = static_cast<uint8_t>(1 << i);
+            State& s = e.state[i];
+            const bool on = alive && (f.states & bit);
+            const float have = on ? f.left[i] : 0;
+            float theirs = 0;
+            if (alive && fresh && !(e.report.flags & kDead) && (e.report.states & bit))
+                theirs = (std::max)(0.0f, e.report.left[i] * 0.1f - (now - e.reportAt) * 0.001f);
+            // Over here well before its time, as when fire melts the ice: not begun again
+            // for the same reason, only when they do it anew.
+            if (!on && s.had > 0.6f) s.cut = true;
+            if (theirs <= 0 || theirs > s.theirs + 1) s.cut = false, s.tries = 0;
+            if (on) s.ran = true;
+            else if (theirs <= 0) s.ran = false;
+            s.had = have, s.theirs = theirs;
+            // The word is a moment old, so a small difference means nothing. Asked a few
+            // times at most: some cannot be frozen or shocked at that moment.
+            if (s.cut || s.tries >= 4 || now - s.at < 800 || theirs <= have + (s.ran ? 1.0f : 0.2f)) continue;
+            if (i == 0 && on) continue;  // a fire is not made longer: it would hurt twice
+            o.states |= bit;
+            o.left[i] = (std::max)(0.2f, theirs - 0.1f);
+            s.at = now, ++s.tries;
+        }
+        if (alive && fresh && e.report.marked && !f.sister) {
+            const float theirs = e.report.marked * 0.25f - (now - e.reportAt) * 0.001f;
+            if (theirs > (std::max)(0.0f, f.marked) + 1.5f && now - e.markAt > 1500) o.marked = theirs, e.markAt = now;
         }
         // Hacked by the friend: on this player's side as well. Asked a few times, as
         // one far away may not be listening yet; not for ever, scripts can undo a hack.
@@ -289,6 +344,14 @@ public:
         // Switched off or on by either player: the last one to do it counts, and it
         // then flies with the one who switched it on.
         const int newer = static_cast<int8_t>(e.report.turns - e.turns);
+        if (f.off) e.upSince = 0;
+        else if (!e.upSince) e.upSince = now;
+        // Nobody's bot, powered down with the alarm in one game: in the other one too.
+        const bool nobodys = alive && fresh && !f.hacked && !(e.report.flags & (kHacked | kDead));
+        const bool oneIsOff = nobodys && f.off != ((e.report.flags & kOff) != 0);
+        if (!oneIsOff || f.off) e.sleepAt = 0, e.sleeps = 0;
+        else if (!e.sleepAt) e.sleepAt = now;
+        else if (now - e.sleepAt > 1000 && e.sleeps < 5) o.sleep = true, e.sleepAt = now, ++e.sleeps;
         if (!f.hacked) {
             e.off = e.offYet = f.off;
             e.hackedSince = 0;
@@ -323,14 +386,21 @@ public:
             float far2 = 0;
             for (int i = 0; i < 3; ++i) far2 += (e.report.at[i] - f.at[i]) * (e.report.at[i] - f.at[i]);
             float part = far2 > 700.0f * 700.0f ? 1.0f : 1.0f - std::exp(-12.0f * seconds);
-            o.move = true;
-            for (int i = 0; i < 3; ++i) o.goal[i] = e.report.at[i], o.to[i] = f.at[i] + (e.report.at[i] - f.at[i]) * part;
-            o.yaw = f.yaw;
+            // One that is off lies where it fell, and one that takes off does so by its own
+            // engine: neither is pulled along, unless it is far from the friend's.
+            const bool rests = f.isBot && (f.off || now - e.upSince < kTakesOff);
+            if (!rests || far2 > 300.0f * 300.0f) {
+                o.move = true;
+                for (int i = 0; i < 3; ++i) o.goal[i] = e.report.at[i], o.to[i] = f.at[i] + (e.report.at[i] - f.at[i]) * part;
+                o.yaw = f.yaw;
+                Legs(e, f, o, true, now);
+                memcpy(e.stood, o.to, sizeof e.stood);
+            }
         }
         if (f.hacked) e.hackedAt = now;
         e.tell = f.hacked || (e.hackedAt && now - e.hackedAt < 3000);  // also when it is over
         if (fresh && !f.hacked && !(e.report.flags & kHacked)) e.wasHacked = false, e.hacks = 0;  // over in both games
-        if (alive && fresh && !f.fixed && !f.hacked && !(e.report.flags & kHacked) && e.byFriend && !(e.report.flags & kDead)) {
+        if (alive && fresh && !f.fixed && !f.hacked && !(e.report.flags & kHacked) && e.byFriend && !(e.report.flags & kDead) && !oneIsOff) {
             float d[3], far2 = 0;
             for (int i = 0; i < 3; ++i) d[i] = e.report.at[i] - f.at[i], far2 += d[i] * d[i];
             const bool there = (e.report.flags & kAngry) != 0;
@@ -338,18 +408,69 @@ public:
             // Fights stay together all the time, and calm ones nearly so. One in a scene is
             // left to it, as it plays out by itself in each game, unless it has strayed far.
             const float loose = f.acting ? 250.0f : 100.0f, close = f.acting ? 60.0f : 35.0f;
+            // One that climbs is led by its own game along the walls: pulled at, or set
+            // upright, it falls and twitches. Only along the same ceiling, or if it is lost.
+            const uint8_t stance = e.report.states >> kStanceAt & 3;
+            if (f.stance || stance) {
+                if (f.stance == 1 && stance == 1 && std::fabs(d[2]) < 40) {
+                    e.astraySince = 0;
+                    if (far2 > 80.0f * 80.0f && far2 < 700.0f * 700.0f) {
+                        const float part = 1.0f - std::exp(-3.0f * seconds);
+                        o.move = true;
+                        for (int i = 0; i < 3; ++i) o.goal[i] = e.report.at[i], o.to[i] = f.at[i] + d[i] * part;
+                    }
+                }
+                if (far2 < 450.0f * 450.0f) e.astraySince = 0;
+                else if (!e.astraySince) e.astraySince = now;
+                else if (now - e.astraySince > 3000 && f.stance != 2 && stance != 2) {
+                    e.astraySince = now;
+                    o.move = true;
+                    for (int i = 0; i < 3; ++i) o.goal[i] = o.to[i] = e.report.at[i];
+                }
+                e.closing = false, e.apartSince = 0;
+                return o;
+            }
+            e.astraySince = 0;
             if (far2 < loose * loose) e.apartSince = 0;
             else if (!e.apartSince) e.apartSince = now;
-            if (far2 < close * close) e.closing = false;
+            const bool goes = e.pace > 30 && !f.acting;  // on the way there: not let go again and again
+            const float near_ = goes ? 5.0f : 30.0f;
+            if (far2 < close * close && !goes) e.closing = false;
             else if (e.apartSince && now - e.apartSince > (f.acting ? 4000u : 500u)) e.closing = true;
-            if (((there && f.angry) || e.closing) && far2 > 30.0f * 30.0f) {
+            if (((there && f.angry) || e.closing) && far2 > near_ * near_) {
                 float part = far2 > 700.0f * 700.0f ? 1.0f : 1.0f - std::exp(-5.0f * seconds);
                 o.move = true;
                 for (int i = 0; i < 3; ++i) o.goal[i] = e.report.at[i], o.to[i] = f.at[i] + d[i] * part;
                 o.turned = part == 1.0f || !f.angry;
                 o.yaw = o.turned ? e.report.yaw : f.yaw;
             }
+            Legs(e, f, o, e.closing || (there && f.angry), now);
+            if (o.move) memcpy(e.stood, o.to, sizeof e.stood);
+            // In a fight it looks at whom it is after in the friend's game, not in this one.
+            if ((there && f.angry && !f.acting) || (goes && o.move && !f.angry)) {
+                const float off = static_cast<int16_t>(e.report.yaw - e.face);
+                if (now - e.facedAt > 500 || std::fabs(off) > 16000) e.face = e.report.yaw;
+                else e.face = static_cast<int16_t>(e.face + static_cast<int>(off * (1.0f - std::exp(-14.0f * seconds))));
+                e.facedAt = now;
+                o.turned = true, o.yaw = e.face;
+            }
             if (f.throws && there) o.turned = true, o.yaw = e.report.yaw;
+        }
+        // Each game lets a body fall its own way. It ends up where it does in the game of
+        // whoever struck the blow; that is the only one that knows how hard it was.
+        if (alive) e.fellAt = 0, e.lived = true;
+        else if (e.lived && !e.fellAt) e.fellAt = now;
+        const bool own = e.mine && !e.killed;
+        if (!alive && e.fellAt && now - e.fellAt < kBodyFalls && fresh && !f.fixed && !f.hacked &&
+            (e.report.flags & kFellHere) && !(own && host_) && now - e.pushedAt >= 100) {
+            float d[3], far2 = 0;
+            for (int i = 0; i < 3; ++i) d[i] = e.report.at[i] - f.at[i], far2 += d[i] * d[i];
+            if (far2 > 45.0f * 45.0f) {
+                const float away = std::sqrt(far2), speed = (std::max)(300.0f, (std::min)(700.0f, away * 4));  // less does not get a body going that has come to rest
+                o.push = true;
+                for (int i = 0; i < 3; ++i) o.goal[i] = e.report.at[i], o.way[i] = d[i] / away * speed;
+                e.pushedAt = now;
+            }
         }
         return o;
     }
@@ -363,16 +484,22 @@ public:
             if (it == book_.end()) continue;
             const Entry& e = it->second;
             uint8_t flags = static_cast<uint8_t>((e.byFriend ? kPlacedByFriend : 0) | (f.angry ? kAngry : 0) | (e.dead ? kDead : 0) |
-                                                 (f.fixed ? kFixed : 0) | (f.hacked ? kHacked : 0) | (e.hackedHere ? kHackedHere : 0) | (e.off && f.hacked ? kOff : 0));
-            if (!host_ && !e.tell && !f.states && !f.angry && e.byFriend) continue;  // the host places that one
-            out.push_back({f.id, {f.at[0], f.at[1], f.at[2]}, f.yaw, f.health, flags, f.states, e.turns});
+                                                 (f.fixed ? kFixed : 0) | (f.hacked ? kHacked : 0) | (e.hackedHere ? kHackedHere : 0) | ((f.hacked ? e.off : f.off) ? kOff : 0) |
+                                                 (f.health <= 0 && e.lived && e.mine && !e.killed ? kFellHere : 0));
+            if (!host_ && !e.tell && !f.states && !f.off && f.marked <= 0 && !f.angry && !f.ready && e.byFriend && !(flags & kFellHere)) continue;  // the host places that one
+            FoeReport r = {f.id, {f.at[0], f.at[1], f.at[2]}, f.yaw, f.health, flags, static_cast<uint8_t>((f.states & kStates4) | (f.stance & 3) << kStanceAt | (f.sister ? kIsSister : 0) | (f.ready ? kIsReady : 0)), e.turns, {}};
+            for (int i = 0; i < 4; ++i)
+                if (i == 0 && f.marked > 0) r.marked = static_cast<uint8_t>((std::max)(1.0f, (std::min)(255.0f, f.marked * 4)));
+            for (int i = 0; i < 4; ++i)
+                if (f.states & 1 << i) r.left[i] = static_cast<uint8_t>((std::max)(1.0f, (std::min)(255.0f, f.left[i] * 10)));
+            out.push_back(r);
         }
         // Killed in this visit and already gone from the level.
         for (const auto& p : book_)
             if (host_ && p.second.killed | p.second.mine && p.second.dead) {
                 bool listed = false;
                 for (const FoeReport& r : out) listed |= r.id == p.first;
-                if (!listed) out.push_back({p.first, {}, 0, 0, kDead, 0, 0});
+                if (!listed) out.push_back({p.first, {}, 0, 0, kDead, 0, 0, {}});
             }
         return out;
     }
@@ -383,7 +510,15 @@ public:
         if (!std::isfinite(r.health) || (book_.size() > 2000 && !book_.count(r.id))) return;
         Entry& e = book_[r.id];
         if (!e.reported) e.firstAt = now;
+        if (!heardAt_ || now - heardAt_ > 700) heardSince_ = now;
         heardAt_ = now;
+        // How fast it goes in the friend's game.
+        if (!e.reported || now - e.reportAt > 700) e.pace = 0, e.pacedAt = now;
+        else if (now - e.pacedAt >= 60) {
+            const float gone = std::hypot(r.at[0] - e.pacedFrom[0], r.at[1] - e.pacedFrom[1]) / ((now - e.pacedAt) * 0.001f);
+            e.pace += ((gone > 900 ? 0 : gone) - e.pace) * 0.4f, e.pacedAt = now;
+        }
+        if (e.pacedAt == now) memcpy(e.pacedFrom, r.at, sizeof e.pacedFrom);
         e.report = r;
         e.reported = true;
         e.reportAt = now;
@@ -393,6 +528,17 @@ public:
     std::vector<FoeHurt> Hurts() const { return {unsent_.begin(), unsent_.end()}; }
     void HurtsArrived(uint32_t upTo) { while (!unsent_.empty() && static_cast<int32_t>(unsent_.front().number - upTo) <= 0) unsent_.pop_front(); }
     uint32_t HurtsTaken() const { return taken_; }
+    // The two games begin a book each for themselves. The guest's has a number of its
+    // own, so that the host counts anew when that one began again, or its own did. The
+    // first hit told of is always the oldest the host has not confirmed.
+    uint32_t visit = 0;
+    uint32_t First() const { return unsent_.empty() ? numbered_ + 1 : unsent_.front().number; }
+    bool Visit(uint32_t guests, uint32_t first)
+    {
+        if (!host_ || !guests || guests == visit) return false;
+        visit = guests, taken_ = first - 1;
+        return true;
+    }
     void TakeHurt(const FoeHurt& h)
     {
         if (!host_ || h.number != taken_ + 1 || !std::isfinite(h.amount) || h.amount < 0) return;
@@ -417,6 +563,87 @@ public:
         auto it = book_.find(f.id);
         return it != book_.end() && f.health > 0 && !it->second.reported && it->second.knownAt && now - it->second.knownAt > since && now - heardAt_ < 700 && heardAt_;
     }
+    // Here, alive, and told of once, but no more although the friend's game goes on telling of others.
+    bool LostThere(const Foe& f, uint64_t now, uint64_t since) const
+    {
+        auto it = book_.find(f.id);
+        return it != book_.end() && f.health > 0 && Lost(it->second, now, since);
+    }
+    // Gone from this game between two frames, last seen alive. Machines go the moment
+    // they blow up. A bot also leaves by itself, so that one only counts right after a hit.
+    // Returns whether it counts as dead, in both games.
+    bool Vanished(uint64_t id, bool fixed, uint64_t now)
+    {
+        auto it = book_.find(id);
+        if (it == book_.end() || it->second.dead) return false;
+        Entry& e = it->second;
+        const uint64_t hit = (std::max)(e.hurtAt[0], e.hurtAt[1]);
+        if (!fixed && !(hit && now - hit < 3000)) return false;
+        e.dead = true;
+        if (e.killed) return false;  // the friend's game knows
+        e.mine = true;
+        if (!host_) Tell(id, 0, true, now);
+        else news_ = true;
+        return true;
+    }
+    // The friend's side, now and then: what died here but goes on living in the host's
+    // game is told of again. Not while either has just come into the level.
+    int Again(uint64_t now)
+    {
+        if (host_ || !unsent_.empty() || !heardAt_ || now - heardAt_ > 700 || now - heardSince_ < 40000) return 0;
+        int n = 0;
+        for (auto& p : book_) {
+            Entry& e = p.second;
+            const bool odd = e.dead && e.mine && !e.killed && e.reported && now - e.reportAt < 700 && !(e.report.flags & kDead);
+            if (!odd) { e.oddSince = 0; continue; }
+            if (!e.oddSince) e.oddSince = now;
+            if (now - e.oddSince < 3000 || e.retold >= 5) continue;
+            e.oddSince = now, ++e.retold, ++n;
+            Tell(p.first, 0, true, now);
+        }
+        return n;
+    }
+    // What the two games do not agree on, once it has lasted; for the log. Null: nothing new.
+    const char* Drift(const Foe& f, uint64_t now, float& far_)
+    {
+        static const char* const kWhat[] = {nullptr, "is dead for your friend, alive here", "is alive for your friend, dead here", "is hacked in one game only",
+                                            "has another health", "stands elsewhere"};
+        auto it = book_.find(f.id);
+        if (it == book_.end()) return nullptr;
+        Entry& e = it->second;
+        int what = 0;
+        far_ = 0;
+        if (e.reported && now - e.reportAt < 700) {
+            const FoeReport& r = e.report;
+            const bool there = !(r.flags & kDead);
+            for (int i = 0; i < 3; ++i) far_ += (r.at[i] - f.at[i]) * (r.at[i] - f.at[i]);
+            far_ = std::sqrt(far_);
+            if (f.health > 0 && !there) what = 1;
+            else if (f.health <= 0 && there) what = 2;
+            else if (f.health > 0 && f.hacked != ((r.flags & kHacked) != 0)) what = 3;
+            else if (f.health > 0 && std::fabs(f.health - r.health) > 5) what = 4;
+            else if (f.health > 0 && !f.fixed && far_ > 400) what = 5;
+        }
+        if (what != e.drift) { e.drift = what, e.driftSince = now, e.driftSaid = false; return nullptr; }
+        if (!what || e.driftSaid || now - e.driftSince < 4000) return nullptr;
+        e.driftSaid = true;
+        return kWhat[what];
+    }
+    // She waits to be chosen for in the friend's game, for a while already, but not here.
+    bool ReadyThere(const Foe& f, uint64_t now)
+    {
+        auto it = book_.find(f.id);
+        if (it == book_.end()) return false;
+        Entry& e = it->second;
+        const bool there = f.sister && f.health > 0 && !f.ready && e.reported && now - e.reportAt < 700 && !(e.report.flags & kDead) && (e.report.states & kIsReady);
+        if (!there) { e.readySince = 0; return false; }
+        if (!e.readySince) e.readySince = now;
+        if (now - e.readySince < 4000 || e.readies >= 3) return false;
+        e.readySince = now, ++e.readies;
+        return true;
+    }
+    // Its walk was cut short, as by something its own game has it do.
+    void WalkEnded(uint64_t id) { auto it = book_.find(id); if (it != book_.end()) it->second.walking = false, it->second.glidesSince = 0; }
     void Forget(uint64_t id) { book_.erase(id); }
 
     bool FriendsBot(const Foe& f) const  // here only because the friend hacked it
@@ -446,14 +673,28 @@ public:
     bool PlacedByFriend(uint64_t id) const { auto it = book_.find(id); return it != book_.end() && it->second.byFriend; }
 
 private:
+    struct State {
+        float had = 0, theirs = 0;  // seconds left here and there, the last time
+        bool cut = false, ran = false;
+        int tries = 0;
+        uint64_t at = 0;
+    };
     struct Entry {
         bool closing = false, known = false, dead = false, mine = false, killed = false, reported = false, byFriend = false, wasHacked = false, tell = false, hackedYet = false, hackedHere = false;
         float seen = 0;
         uint64_t firstAt = 0, knownAt = 0;  // first told of; first seen here
         uint64_t angerAt = 0, apartSince = 0, seenAt = 0, reportAt = 0, killAt = 0, hurtAt[2] = {}, ownerAt = 0;
-        uint64_t deadAt = 0;
-        int kills = 0, hacks = 0;
-        uint8_t states = 0;  // there now, or brought about and not over yet
+        int16_t face = 0;           // as shown here
+        uint64_t facedAt = 0, astraySince = 0;
+        uint64_t deadAt = 0, fellAt = 0, pushedAt = 0;
+        bool lived = false, driftSaid = false, walking = false;
+        float pace = 0, own = 0, pacedFrom[3] = {}, stood[3] = {};
+        uint64_t pacedAt = 0, glidesSince = 0, readySince = 0, markAt = 0, sleepAt = 0, upSince = 0;
+        int readies = 0;
+        int drift = 0, retold = 0;
+        uint64_t driftSince = 0, oddSince = 0;
+        int kills = 0, hacks = 0, sleeps = 0;
+        State state[4];
         uint64_t hackAt = 0, hackedAt = 0, hackedSince = 0, offAt = 0;
         bool off = false, offYet = false;  // as it should be; as it was last frame
         uint8_t turns = 0;                 // how often it was switched
@@ -461,6 +702,18 @@ private:
         FoeReport report = {};
         std::vector<FoeHurt> hurts;
     };
+
+    // Its own game thinks it stands still while it is moved: it would glide.
+    static void Legs(Entry& e, const Foe& f, FoeOrder& o, bool led, uint64_t now)
+    {
+        if (!led || f.acting || (f.states & 10) || e.pace < 20) e.walking = false, e.glidesSince = 0;
+        else if (!e.walking) {
+            if (!o.move || e.pace < 35 || e.own > e.pace * 0.4f) e.glidesSince = 0;
+            else if (!e.glidesSince) e.glidesSince = now;
+            else if (now - e.glidesSince > 250) e.walking = true;
+        }
+        o.walk = e.walking ? e.pace : 0;
+    }
 
     // The host settles whose game places it: the player who last hurt it, or else the
     // one it is after while the other game has it calm, or else whoever is clearly nearer.
@@ -479,13 +732,17 @@ private:
         if (friends != e.byFriend) e.byFriend = friends, e.ownerAt = now;
     }
 
+    bool Lost(const Entry& e, uint64_t now, uint64_t since) const
+    {
+        return e.reported && !(e.report.flags & kDead) && now - e.reportAt > since && heardAt_ && now - heardAt_ < 700 && now - heardSince_ > since;
+    }
     void Tell(uint64_t id, float amount, bool kill, uint64_t)
     {
         if (unsent_.size() < 500) unsent_.push_back({++numbered_, id, amount, static_cast<uint8_t>(kill)});
     }
 
     bool host_, news_ = false;
-    uint64_t heardAt_ = 0;
+    uint64_t heardAt_ = 0, heardSince_ = 0;  // the last word of any; since when without a gap
     std::map<uint64_t, Entry> book_;
     std::deque<FoeHurt> unsent_;
     uint32_t numbered_ = 0, taken_ = 0;

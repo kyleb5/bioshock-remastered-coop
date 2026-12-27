@@ -1,6 +1,10 @@
 // Two games sharing enemies over a lossy line, without a game.
 #include "../src/foes.h"
+#include "../src/gait.h"
+#include <memory>
+#include "../src/props.h"
 #include "../src/carry.h"
+#include "../src/flight.h"
 #include "../src/things.h"
 #include <cstdio>
 #include <cstdlib>
@@ -12,20 +16,35 @@ struct Side {
     FoeBook book;
     std::vector<Foe> foes;
     float me[3];
+    float speed[3] = {};
+    int pushes = 0;
     int kills = 0, angers = 0, hacks = 0, states = 0, turns = 0;
-    bool listens = true;
+    int sleeps = 0;
+    bool listens = true, takes = true;
+    float lasts = 5;
     explicit Side(bool host, float x) : book(host), me{x, 0, 0} {}
     void Frame(const float* kin, uint64_t now)
     {
         for (Foe& f : foes) {
+            for (int i = 0; i < 4; ++i) {  // each state runs out by itself
+                if (!(f.states & 1 << i)) f.left[i] = 0;
+                else if (f.left[i] == 0) f.left[i] = lasts;
+                else if ((f.left[i] -= 0.016f) <= 0) f.left[i] = 0, f.states &= ~(1 << i);
+            }
             FoeOrder o = book.Step(f, me, kin, now, 0.016f);
             if (o.kill) f.health = 0, ++kills;
             else if (o.health >= 0) f.health = o.health;
             if (o.hack) { ++hacks; if (listens) f.hacked = true, f.off = false; }
             if (o.turn) f.off = !f.off, ++turns;
+            if (o.sleep) f.off = true, ++sleeps;
             if (o.anger) f.angry = true, ++angers;
-            if (o.states) f.states |= o.states, ++states;
+            if (o.states) ++states;
+            if (takes) for (int i = 0; i < 4; ++i) if (o.states & 1 << i) f.states |= 1 << i, f.left[i] = o.left[i];
             if (o.move) memcpy(f.at, o.to, sizeof f.at), f.yaw = o.yaw;
+            if (f.health <= 0 && f.id == 47) {
+                if (o.push) ++pushes, memcpy(speed, o.way, sizeof speed);
+                for (int i = 0; i < 3; ++i) f.at[i] += speed[i] * 0.016f, speed[i] *= 0.95f;
+            }
         }
     }
 };
@@ -206,6 +225,28 @@ int main()
         go(60);
         Check(!a.book.StillTheirs(a.foes[0], t), "and it runs out here when it is over there");
     }
+    for (bool host : {true, false}) {   // flying bots nobody has hacked, and one that takes off
+        Side a(host, 0), b(!host, 300);
+        a.foes = b.foes = {Make(52, 100, 100)};
+        a.foes[0].isBot = b.foes[0].isBot = true;
+        uint64_t t = 1000;
+        auto go = [&](int n) { for (int i = 0; i < n; ++i, t += 16) { a.Frame(b.me, t), b.Frame(a.me, t);
+            if (i % 6) continue;
+            auto ra = a.book.Reports(a.foes), rb = b.book.Reports(b.foes);
+            for (auto& r : ra) b.book.Take(r, t);
+            for (auto& r : rb) a.book.Take(r, t); } };
+        go(120);
+        Check(!a.sleeps && !b.sleeps, "bots that fly in both games are left flying");
+        a.foes[0].off = true;
+        go(200);
+        Check(b.foes[0].off && b.sleeps == 1 && !a.sleeps, "a bot powered down in one game is so in the other");
+        a.foes[0].hacked = true, a.foes[0].off = false;
+        a.foes[0].at[2] = 100;
+        go(60);
+        Check(b.foes[0].hacked && !b.foes[0].off && std::fabs(b.foes[0].at[2]) < 1, "hacked by the friend, it takes off by its own engine here");
+        go(500);
+        Check(std::fabs(b.foes[0].at[2] - 100) < 5 && b.sleeps == 1, "and is where the friend's is once it flies");
+    }
     {   // switched off and on
         Side a(true, 0), b(false, 300);
         a.foes = b.foes = {Make(50, 100, 100)};
@@ -283,6 +324,349 @@ int main()
         a.foes[0].states = 2;
         go(20);
         Check(b.foes[0].states == 2 && b.states == 2, "frozen again, it counts again");
+    }
+    {   // one that cannot die at once
+        Side a(true, 0), b(false, 5000);
+        a.foes = b.foes = {Make(62, 100, 100), Make(63, 300, 100)};
+        uint64_t t = 1000;
+        bool proof = true, deaf = false;
+        auto go = [&](int n) { for (int i = 0; i < n; ++i, t += 16) {
+            const float had = a.foes[0].health;
+            a.Frame(b.me, t), b.Frame(a.me, t);
+            if (proof && had > 0) a.foes[0].health = had;
+            b.book.Again(t);
+            if (i % 6) continue;
+            for (auto& r : a.book.Reports(a.foes)) b.book.Take(r, t);
+            for (auto& r : b.book.Reports(b.foes)) a.book.Take(r, t);
+            for (auto& u : b.book.Hurts()) if (!deaf) a.book.TakeHurt(u);
+            b.book.HurtsArrived(deaf ? 1000 : a.book.HurtsTaken()); } };
+        go(60);
+        b.foes[0].health = 0;
+        go(200);
+        Check(a.foes[0].health > 0 && a.kills > 1, "one that cannot die for the host is asked again");
+        proof = false;
+        go(700);
+        Check(a.foes[0].health <= 0, "and dies there too as soon as it can");
+        go(3000);
+        const int before = a.kills;
+        float apart = 0;
+        b.foes[1].health = 40;
+        for (int i = 0; i < 6; ++i) b.book.Drift(b.foes[1], t, apart);
+        Check(a.kills == before && a.foes[1].health > 0, "the others are left alone");
+    }
+    {   // what the two do not agree on
+        FoeBook a(false);
+        Foe f = Make(64, 100, 100);
+        uint64_t t = 1000;
+        const float me[3] = {}, kin[3] = {500, 0, 0};
+        int said = 0;
+        const char* what = nullptr;
+        for (int i = 0; i < 600; ++i, t += 16) {
+            if (i % 6 == 0) a.Take({64, {900, 0, 0}, 0, 100, 0, 0, 0, {}}, t);
+            a.Step(f, me, kin, t, 0.016f);
+            float apart = 0;
+            if (const char* d = a.Drift(f, t, apart)) ++said, what = d;
+        }
+        Check(said == 1 && what && !strcmp(what, "stands elsewhere"), "a difference that lasts is written down, once");
+    }
+    for (bool host : {false, true}) {   // one that walks there and stands here: it does not glide
+        FoeBook a(host);
+        Foe f = Make(65, 100, 100, false);
+        const float me[3] = {}, kin[3] = {500, 0, 0}, by[3] = {150, 0, 0};
+        uint64_t t = 1000;
+        float x = 300, own = 0, last = 0, worst = 0;
+        int walks = 0, lets = 0;
+        FoeOrder o;
+        auto go = [&](float there, int n) {
+            walks = lets = 0, worst = 0;
+            for (int i = 0; i < n; ++i, t += 16) {
+                x += there * 0.016f, f.at[0] += own * 0.016f;
+                if (i % 6 == 0) a.Take({65, {x, 0, 0}, 9000, 100, static_cast<uint8_t>(host ? kAngry : 0), 0, 0, {}}, t);
+                if (host) f.angry = true;
+                const float was = f.at[0];
+                o = a.Step(f, me, host ? by : kin, t, 0.016f);
+                if (o.move) memcpy(f.at, o.to, sizeof f.at);
+                walks += o.walk > 0, lets += last > 0 && o.walk <= 0, last = o.walk;
+                if (i > n / 2) worst = (std::max)(worst, std::fabs(f.at[0] - was - own * 0.016f));
+            }
+        };
+        go(100, 400);
+        Check(walks > 250 && !lets && std::fabs(o.walk - 100) < 25, "one that walks for the friend and stands here has its legs moved, all the way");
+        Check(worst < 4 && std::fabs(f.at[0] - x) < 60, "it goes smoothly and stays with it");
+        go(0, 200);
+        Check(o.walk == 0 && lets == 1, "they stop once it stands");
+        own = 100;
+        go(100, 300);
+        Check(walks < 20, "one that walks by itself is left to it");
+        own = 0, f.acting = true;
+        go(100, 100);
+        Check(!o.walk, "as is one in a scene");
+    }
+    {   // which animation is a walk
+        const char* const all[] = {"BO_walkFWD_idle", "BO_walkFWD_agg", "BO_runFWD_agg", "BO_runFWD_Burning", "BO_walkBWD_idle", "BO_turnRIGHT90toWalk_idle", "GA_WalkFWD_Tired",
+                                   "ME_WalkFWD_DragPipe", "trunk", "BO_walkLEFT_idle"};
+        auto best = [&](bool angry, bool fast) { const char* b = ""; int s = 0; for (const char* n : all) if (GaitScore(n, angry, fast) > s) s = GaitScore(n, angry, fast), b = n; return std::string(b); };
+        Check(best(false, false) == "BO_walkFWD_idle" && best(true, false) == "BO_walkFWD_agg" && best(true, true) == "BO_runFWD_agg", "the right walk is found by its name");
+        Check(!GaitScore("trunk", false, false) && !GaitScore("BO_turnRIGHT90toWalk_idle", false, false) && !GaitScore("BO_runFWD_Burning", true, true), "and the wrong ones are not");
+    }
+    {   // a Little Sister only one game has
+        FoeBook a(false);
+        uint64_t t = 1000;
+        const float me[3] = {}, kin[3] = {500, 0, 0};
+        Foe other = Make(70, 100, 100, false), her = Make(71, 0, 1, false);
+        her.sister = true;
+        bool stun = false;
+        FoeOrder o;
+        for (int i = 0; i < 100; ++i, t += 16) a.Take({71, {900, 0, 0}, 0, 1, 0, kIsSister, 0, {}}, t), a.Step(other, me, kin, t, 0.016f);
+        Check(a.Missing(t, 700).size() == 1 && (a.Missing(t, 700)[0].states & kIsSister), "one only the friend has is missed here");
+        her.at[0] = 900;
+        for (int i = 0; i < 200; ++i, t += 16) a.Take({71, {900, 0, 0}, 0, 1, 0, kIsSister, 0, {}}, t), a.Step(her, me, kin, t, 0.016f), stun |= a.ReadyThere(her, t);
+        Check(a.Missing(t, 700).empty() && !stun, "and not once she is here");
+        her.stance = 2, her.at[0] = 0;
+        int moved = 0;
+        for (int i = 0; i < 400; ++i, t += 16) a.Take({71, {900, 0, 0}, 0, 1, 0, kIsSister, 0, {}}, t), moved += a.Step(her, me, kin, t, 0.016f).move;
+        Check(!moved, "on his back she is left alone");
+        for (int i = 0; i < 300; ++i, t += 16) a.Take({71, {900, 0, 0}, 0, 1, 0, kIsSister | kIsReady, 0, {}}, t), a.Step(her, me, kin, t, 0.016f), stun |= a.ReadyThere(her, t);
+        Check(stun, "she waits to be chosen for as soon as she does over there");
+        const FoeReport r = a.Reports({her}).empty() ? FoeReport{} : a.Reports({her})[0];
+        Check(!r.id || ((r.states & kIsSister) && (r.states >> kStanceAt & 3) == 2), "and is told of as what she is");
+    }
+    {   // chosen for over there, and none here
+        SisterBook b;
+        SisterChoice which = {};
+        const SisterBook::Now free_ = {false, true, {0, 0, 0}};
+        b.Heard({5, {100, 0, 0}, 0}, 1000);
+        Check(!b.Lacks({}, 2000, which) && b.Lacks({}, 4100, which) && which.sister == 5 && !b.Lacks({}, 5000, which), "one is brought, once, for a choice that has none");
+        const std::vector<Sister> made = {{905, 5, {100, 0, 0}, false, true}};
+        SisterBook::Go go;
+        for (uint64_t t = 5000; t < 12000 && go.what == SisterBook::kNothing; t += 100) go = b.Step(made, free_, t);
+        Check(go.what != SisterBook::kNothing && go.object == 905, "and the choice then counts here too");
+    }
+    for (bool host : {false, true}) {   // Security Bullseye
+        FoeBook a(host), b(!host);
+        Foe x = Make(72, 100, 100), y = x;
+        const float me[3] = {}, kin[3] = {500, 0, 0};
+        uint64_t t = 1000;
+        int marks = 0;
+        x.marked = 20;
+        for (int i = 0; i < 700; ++i, t += 16) {
+            for (Foe* f : {&x, &y}) f->marked -= 0.016f;
+            a.Step(x, me, kin, t, 0.016f);
+            const FoeOrder o = b.Step(y, kin, me, t, 0.016f);
+            if (o.marked > 0) y.marked = o.marked, ++marks;
+            if (i % 6) continue;
+            for (auto& r : a.Reports({x})) b.Take(r, t);
+            for (auto& r : b.Reports({y})) a.Take(r, t);
+        }
+        Check(marks == 1 && std::fabs(x.marked - y.marked) < 0.6f, "marked for the bots in both games, once, and as long");
+    }
+    {   // what a player has put out
+        PropBook b;
+        const Prop trap = {7, Prop::kTrap, {1, 2, 3}, 0}, decoy = {8, Prop::kDecoy, {9, 2, 3}, 0};
+        b.Hear({trap, decoy});
+        Check(b.all.size() == 2 && b.over.empty(), "a trap and a decoy of the friend's");
+        b.all[7].seen.object = 100, b.all[8].seen.object = 101;
+        b.Hear({trap});
+        Check(b.all.size() == 1 && b.over.size() == 1 && b.over[0] == 101, "what the friend has no more goes here too");
+        b.Used(7), b.Used(7);
+        b.Hear({trap});
+        Check(b.ended.size() == 1 && b.ended[0] == 7 && b.all[7].seen.used, "a trap that went off here is told of once, and not made again");
+        b.Hear({});
+        Check(b.all.empty() && b.over.size() == 1, "and forgotten when it is gone there");
+        Prop wrong = trap; wrong.at[0] = NAN;
+        b.Hear({wrong});
+        Check(b.all.empty(), "nonsense is not taken");
+    }
+    {   // Spider Splicers
+        FoeBook a(false);
+        Foe f = Make(61, 100, 100);
+        const float me[3] = {0, 0, 0}, kin[3] = {500, 0, 0};
+        uint64_t t = 1000;
+        FoeOrder o;
+        int moves = 0, turns = 0;
+        float most = 0;
+        auto go = [&](uint8_t here, uint8_t there, float x, float z, int n) {
+            moves = turns = 0, most = 0;
+            f.at[0] = 100, f.at[2] = 0, f.stance = here;
+            for (int i = 0; i < n; ++i, t += 16) {
+                if (i % 6 == 0) a.Take({61, {x, 0, z}, 9000, 100, kAngry, static_cast<uint8_t>(there << kStanceAt), 0, {}}, t);
+                o = a.Step(f, me, kin, t, 0.016f);
+                moves += o.move, turns += o.turned;
+                if (o.move) most = (std::max)(most, std::fabs(o.to[0] - f.at[0])), memcpy(f.at, o.to, sizeof f.at);
+            }
+        };
+        go(1, 0, 350, -200, 300);
+        Check(!moves && !turns, "a Spider Splicer on the ceiling is not pulled to one on the floor");
+        go(2, 1, 350, 0, 300);
+        Check(!moves && !turns, "nor in the middle of a leap");
+        go(1, 1, 400, 10, 200);
+        Check(moves > 10 && !turns && most < 20 && f.at[0] > 250, "along the same ceiling it goes gently, and is not set upright");
+        go(1, 0, 1500, -200, 300);
+        Check(moves == 1 && !turns && f.at[0] == 1500, "one that is lost is brought once");
+        go(0, 0, 300, 0, 100);
+        Check(moves > 5 && turns > 50 && f.at[0] > 240, "on its feet it is like any other");
+    }
+    for (bool host : {false, true}) {   // which way it looks while it fights; the host sees those after the friend
+        FoeBook a(host);
+        Foe f = Make(60, 100, 100);
+        const float me[3] = {0, 0, 0}, kin[3] = {500, 0, 0}, near_[3] = {110, 0, 0};
+        uint64_t t = 1000;
+        FoeReport r = {60, {100, 0, 0}, 32000, 100, kAngry, 0, 0, {}};
+        FoeOrder o;
+        int least = 40000;
+        for (int i = 0; i < 60; ++i, t += 16) {
+            r.yaw = static_cast<int16_t>(32000 + i * 30);  // past the end of the numbers
+            if (i % 6 == 0) a.Take(r, t);
+            o = a.Step(f, me, host ? near_ : kin, t, 0.016f);
+            if (i && o.turned) least = (std::min)(least, 40000 - std::abs(static_cast<int16_t>(o.yaw - r.yaw)));
+        }
+        Check(o.turned && !o.move && least > 39000, host ? "an enemy after the friend looks the same way for the host" : "an enemy in a fight looks the same way in both games");
+    }
+    {   // rockets in the air
+        FlightBook b;
+        FlightTeller teller;
+        uint64_t t = 1000;
+        Flying f = {7, Flying::kThere, Flying::kRocket, {0, 0, 100}, {}, "WP_GrenadeLauncher.WP_RPG_Projectile"};
+        int told = 0;
+        float furthest = 0;
+        Streak glow[4];
+        int trails = 0;
+        for (int i = 0; i < 60; ++i, t += 16) {
+            f.at[0] += 24;  // 1500 a second
+            if (teller.Due(f.at, t)) ++told, b.Hear(f, t);
+            b.Step(t, 0.016f);
+            furthest = (std::max)(furthest, std::fabs(f.at[0] - b.all[7].shown[0]));
+            trails = (std::max)(trails, b.Trails(glow, 4));
+        }
+        Check(told > 15 && told < 25 && furthest < 220 && trails == 1 && glow[0].head[0] > glow[0].tail[0] + 100, "the friend's rocket flies here too, with a glow behind it");
+        b.all[7].object = 99;
+        Flying end = f;
+        end.state = Flying::kBlast;
+        b.Hear(end, t), b.Hear(end, t), b.Hear(f, t);
+        Check(b.all.empty() && b.blasts.size() == 1 && b.blasts[0].at[0] == f.at[0] && b.away.size() == 1 && b.away[0] == 99, "it goes off once, where it did for the friend, and is gone");
+        f.number = 8, f.kind = Flying::kGrenade;
+        b.Hear(f, t);
+        int still = 0;
+        for (int i = 0; i < 500; ++i, t += 16) {
+            if (teller.Due(f.at, t)) ++still, b.Hear(f, t);
+            b.Step(t, 0.016f);
+        }
+        Check(still < 18 && b.all.size() == 1 && !b.Trails(glow, 4), "a mine that lies there stays, and is seldom told of");
+        for (int i = 0; i < 300; ++i, t += 16) b.Step(t, 0.016f);
+        Check(b.all.empty(), "and goes when there is no word of it");
+        f.at[1] = NAN;
+        b.Hear(f, t);
+        memset(f.model, 'x', sizeof f.model), f.at[1] = 0;
+        b.Hear(f, t);
+        Check(b.all.empty(), "nonsense is not shown");
+    }
+    for (int killer = 0; killer < 2; ++killer) {   // turrets, which are gone the moment they blow up
+        Side a(true, 0), b(false, 5000);
+        a.foes = {Make(50, 100, 100, true, true), Make(51, 300, 100, true, true), Make(52, 500, 100)};
+        b.foes = a.foes;
+        uint64_t t = 1000;
+        bool silent = false;
+        auto go = [&](int n) { for (int i = 0; i < n; ++i, t += 16) { a.Frame(b.me, t), b.Frame(a.me, t);
+            if (i % 6 || silent) continue;
+            for (auto& r : a.book.Reports(a.foes)) b.book.Take(r, t);
+            for (auto& r : b.book.Reports(b.foes)) a.book.Take(r, t);
+            for (auto& u : b.book.Hurts()) a.book.TakeHurt(u);
+            b.book.HurtsArrived(a.book.HurtsTaken()); } };
+        go(400);
+        Side &by = killer ? b : a, &other = killer ? a : b;
+        by.foes.erase(by.foes.begin());
+        const bool counts = by.book.Vanished(50, true, t);
+        go(30);
+        Check(counts && other.foes[0].health <= 0 && other.kills == 1, killer ? "a turret the friend blew up is gone for the host at once" : "a turret the host blew up is gone for the friend at once");
+        Check(!by.book.Vanished(52, false, t), "a bot that only leaves is not dead");
+        if (killer) continue;
+        silent = true;
+        go(600);
+        silent = false;
+        go(100);
+        Check(b.foes[1].health > 0, "a pause or a bad line kills nothing");
+        a.foes.erase(a.foes.begin());  // gone unnoticed
+        go(400);
+        Check(b.foes[1].health <= 0 && b.foes[2].health > 0, "one the host's game has no more goes here too, the others stay");
+    }
+    for (int killer = 0; killer < 2; ++killer) {   // where bodies end up
+        Side a(true, 0), b(false, 5000);
+        a.foes = b.foes = {Make(47, 100, 100), Make(48, 300, 0)};  // the second lay there before
+        a.foes[1].at[1] = 900;
+        uint64_t t = 1000;
+        auto go = [&](int n) { for (int i = 0; i < n; ++i, t += 16) { a.Frame(b.me, t), b.Frame(a.me, t);
+            if (i % 6) continue;
+            for (auto& r : a.book.Reports(a.foes)) b.book.Take(r, t);
+            for (auto& r : b.book.Reports(b.foes)) a.book.Take(r, t);
+            for (auto& u : b.book.Hurts()) a.book.TakeHurt(u);
+            b.book.HurtsArrived(a.book.HurtsTaken()); } };
+        go(60);
+        Side &by = killer ? b : a, &other = killer ? a : b;
+        by.foes[0].health = 0;
+        by.speed[1] = 900;  // thrown back by the blow
+        go(400);
+        const float flew = by.foes[0].at[1], apart = std::fabs(flew - other.foes[0].at[1]);
+        printf("      flew %.0f, apart %.0f, pushed %d and %d times\n", flew, apart, by.pushes, other.pushes);
+        Check(other.foes[0].health <= 0 && flew > 200 && apart < 60 && !by.pushes && other.pushes, killer ? "a body lies where it fell for the friend who struck" : "a body lies where it fell for the host who struck");
+        Check(a.foes[1].at[1] == 900 && b.foes[1].at[1] == 0, "one that lay there before is left alone");
+        go(400);
+        const int pushed = other.pushes;
+        by.foes[0].at[0] += 500;  // carried off long after
+        go(200);
+        Check(other.pushes == pushed, "and later on nobody drags it about");
+    }
+    {   // for as long in both games
+        for (int late : {1, 12, 30, 101, 112, 130}) {  // frames a word takes to arrive: up to half a second; from 100 the guest does it
+            const bool guest = late > 100;
+            late %= 100;
+            Side a(!guest, 0), b(guest, 5000);
+            a.foes = b.foes = {Make(42, 100, 100)};
+            uint64_t t = 1000;
+            std::deque<std::pair<uint64_t, FoeReport>> toA, toB;
+            auto go = [&](int n) { for (int i = 0; i < n; ++i, t += 16) { a.Frame(b.me, t), b.Frame(a.me, t);
+                if (i % 6 == 0) {
+                    for (auto& r : a.book.Reports(a.foes)) toB.push_back({t + late * 16, r});
+                    for (auto& r : b.book.Reports(b.foes)) toA.push_back({t + late * 16, r});
+                }
+                while (!toA.empty() && toA.front().first <= t) a.book.Take(toA.front().second, t), toA.pop_front();
+                while (!toB.empty() && toB.front().first <= t) b.book.Take(toB.front().second, t), toB.pop_front(); } };
+            go(60);
+            Foe &x = a.foes[0], &y = b.foes[0];
+            x.states = 2, x.left[1] = 5;
+            go(150);  // 2.4 s
+            Check(x.states == 2 && y.states == 2 && std::fabs(x.left[1] - y.left[1]) < 0.7f, "frozen for as long in both");
+            x.left[1] = 5;  // frozen again before it has thawed
+            go(230);  // 3.7 s: it would have thawed without the second one
+            Check(x.states == 2 && y.states == 2 && std::fabs(x.left[1] - y.left[1]) < 1.1f, "frozen anew while frozen, it stays so in both");
+            go(200);
+            Check(!x.states && !y.states, "and thaws in both, without going back and forth");
+            go(200);
+            Check(!x.states && !y.states && a.states == 0 && b.states <= 4, "for good");
+            x.states = 2, x.left[1] = 5;
+            go(100);
+            y.states = 0;  // melted by fire in one game
+            const int before = b.states;
+            go(150);
+            Check(!y.states && b.states == before, "melted early in one, it is not frozen again by the other");
+            go(300);
+            b.takes = false;
+            x.states = 2, x.left[1] = 5;
+            const int asked = b.states;
+            go(300);
+            Check(b.states > asked && b.states <= asked + 4, "one that cannot be frozen is asked a few times only");
+        }
+        Side a(true, 0), b(false, 5000);
+        a.foes = b.foes = {Make(43, 100, 100)};
+        uint64_t t = 1000;
+        auto go = [&](int n) { for (int i = 0; i < n; ++i, t += 16) { a.Frame(b.me, t), b.Frame(a.me, t);
+            for (auto& r : a.book.Reports(a.foes)) b.book.Take(r, t);
+            for (auto& r : b.book.Reports(b.foes)) a.book.Take(r, t); } };
+        go(20);
+        a.foes[0].states = 1, a.foes[0].left[0] = 3;
+        go(20);
+        a.foes[0].left[0] = 9;
+        go(20);
+        Check(b.foes[0].states == 1 && b.states == 1, "a fire that burns is not made longer: it would hurt twice");
     }
     {   // hacking
         Side a(true, 0), b(false, 5000);
@@ -387,14 +771,73 @@ int main()
     }
     {   // fire: told as it begins, once, and not sent back
         Alight a, b, old;
-        Check(!old.Step(1) && !old.Step(1), "a fire that was there already is no news");
-        a.Step(0), b.Step(0);
-        const uint8_t news = a.Step(1);
-        Check(news == 1 && !a.Step(1), "a fire is told of as it begins, once");
-        Check(b.Take(news) == 1 && !b.Step(1) && !b.Take(news), "it starts in the other game, and is not sent back");
-        b.Step(0);
-        Check(b.Step(1) == 1, "after it is out, the next one counts again");
-        Check(a.Take(1 | 2) == 2, "only what is not there yet is brought about");
+        const float none[3] = {}, five[3] = {15, 0, 0};
+        float mine[3] = {15, 0, 0}, theirs[3] = {};
+        uint8_t left[3] = {50, 0, 0};
+        Check(!old.Step(five, 10, 1000) && !old.Step(five, 10.1f, 1100), "a fire that was there already is no news");
+        a.Step(none, 9, 900), b.Step(none, 9, 900);
+        Check(a.Step(mine, 10, 1000) == 1 && !a.Step(mine, 10.1f, 1100), "a fire is told of as it begins, once");
+        Check(b.Take(1, left, theirs, 10) == 1, "it starts in the other game");
+        theirs[0] = 15;
+        Check(!b.Step(theirs, 10.1f, 1100) && !b.Step(theirs, 12.5f, 3500), "and is not sent back");
+        Check(a.Step(mine, 12.2f, 3200) == 1, "told again while it lasts, as a word can be lost");
+        left[0] = 28;
+        Check(!b.Take(1, left, theirs, 12.2f), "which changes nothing where it burns already");
+        mine[0] = 20;
+        Check(a.Step(mine, 13, 4000) == 1, "set on fire anew, it is told of anew");
+        left[0] = 70;
+        Check(b.Take(1, left, theirs, 13) == 1, "and burns for as long in the other game");
+        const uint8_t both[3] = {70, 60, 0};
+        theirs[0] = 20;
+        Check(b.Take(1 | 2, both, theirs, 13) == 2, "only what is not there yet is brought about");
+    }
+    {   // a sister who sits ready with the guest alone: the host has to hear of it
+        FoeBook host(true), guest(false);
+        Foe h = Make(61, 100, 1), g = h;
+        h.sister = g.sister = true;
+        const float me[3] = {}, kin[3] = {90, 0, 0};
+        uint64_t t = 1000;
+        bool told = false;
+        for (int i = 0; i < 400; ++i, t += 16) {
+            host.Step(h, me, kin, t, 0.016f), guest.Step(g, kin, me, t, 0.016f);
+            if (i > 100) g.ready = true;
+            if (i % 6) continue;
+            for (auto& r : host.Reports({h})) guest.Take(r, t);
+            for (auto& r : guest.Reports({g})) host.Take(r, t);
+            told |= host.ReadyThere(h, t);
+        }
+        Check(told, "a sister ready for the guest becomes ready for the host");
+    }
+    {   // the line is down for one of them only: hits go on counting
+        auto host = std::make_unique<FoeBook>(true), guest = std::make_unique<FoeBook>(false);
+        guest->visit = 1;
+        Foe hf = Make(60, 100, 1000), gf = hf;
+        const float me[3] = {}, kin[3] = {500, 0, 0};
+        uint64_t t = 1000;
+        auto go = [&](int n) { for (int i = 0; i < n; ++i, t += 16) {
+            FoeOrder o = host->Step(hf, me, kin, t, 0.016f);
+            if (o.kill) hf.health = 0; else if (o.health >= 0) hf.health = o.health;
+            o = guest->Step(gf, kin, me, t, 0.016f);
+            if (o.kill) gf.health = 0; else if (o.health >= 0) gf.health = o.health;
+            if (i % 6) continue;
+            for (auto& r : host->Reports({hf})) guest->Take(r, t);
+            for (auto& r : guest->Reports({gf})) host->Take(r, t);
+            const auto hurts = guest->Hurts();
+            host->Visit(guest->visit, guest->First());
+            for (auto& u : hurts) host->TakeHurt(u);
+            if (host->visit == guest->visit) guest->HurtsArrived(host->HurtsTaken()); } };
+        go(60);
+        for (int i = 0; i < 5; ++i) gf.health -= 10, go(30);
+        Check(std::fabs(hf.health - 950) < 1 && std::fabs(gf.health - 950) < 1, "the guest's hits count");
+        host = std::make_unique<FoeBook>(true);
+        go(60), gf.health -= 10, go(60);
+        Check(std::fabs(hf.health - 940) < 1 && std::fabs(gf.health - 940) < 1, "also when the host's game began to count anew");
+        guest = std::make_unique<FoeBook>(false), guest->visit = 2;
+        go(60), gf.health -= 10, go(60);
+        Check(std::fabs(hf.health - 930) < 1 && std::fabs(gf.health - 930) < 1, "or the guest's did");
+        gf.health -= 40, gf.byOthers = 40, hf.health -= 40;
+        go(1), gf.byOthers = 0, go(60);
+        Check(std::fabs(hf.health - 890) < 1 && std::fabs(gf.health - 890) < 1, "what enemies do to each other counts once");
     }
     {   // held with Telekinesis
         const float at[3] = {1, 2, 3}, way[3] = {4, 5, 6}, other[3] = {4, 5, 7};
@@ -490,6 +933,11 @@ int main()
         std::vector<Sister> notYet = {{900, 5, {120, 0, 0}, false, true}}, gone = {{900, 5, {120, 0, 0}, false, false}};
         j.Heard(rescue, 1000);
         Check(j.Step(notYet, free, 2000).what == SisterBook::kNothing && j.Step(notYet, free, 9500).what == SisterBook::kPlay, "one not ready yet gets a moment");
+        SisterBook walks;
+        std::vector<Sister> onFoot = notYet;
+        for (Sister& s : onFoot) s.onFoot = true;
+        walks.Heard(rescue, 1000);
+        Check(walks.Step(onFoot, free, 1100).what == SisterBook::kNothing && walks.Step(onFoot, free, 1500).what == SisterBook::kPlay, "one on foot is rescued along with the friend's, not seconds after");
         SisterBook settled;
         settled.Heard(rescue, 1000);
         Check(settled.Step(gone, free, 9500).what == SisterBook::kNothing, "one already settled is left alone");

@@ -141,6 +141,7 @@ inline int Metres(const float a[3], const float b[3])
 
 // A bullet's streak, both ends in the level.
 struct Streak { float tail[3], head[3]; bool lightning = false; };
+constexpr int kMostStreaks = 64;
 
 // Where a bullet's streak is `age` seconds after leaving `from` along `way`. False once it is spent.
 inline bool StreakAt(const float from[3], const float way[3], float age, Streak& out)
@@ -153,17 +154,18 @@ inline bool StreakAt(const float from[3], const float way[3], float age, Streak&
 }
 
 // A plasmid's bolt `age` seconds after the hand moves, as joined pieces that jump
-// about. Returns how many pieces; 0 before it leaves and once it is gone.
-inline int BoltAt(const float from[3], const float way[3], float age, Streak* out, int most)
+// about: two strands from the hand to `reach`. Returns how many pieces; 0 before it leaves and once it is gone.
+inline int BoltAt(const float from[3], const float way[3], float age, Streak* out, int most, float reach = 900)
 {
-    constexpr float kLeaves = 0.15f, kLasts = 0.4f, kReach = 900;
-    constexpr int kPieces = 22;
+    constexpr float kLeaves = 0.1f, kLasts = 0.7f;
+    constexpr int kStrand = 22, kPieces = 2 * kStrand;
     if (age < kLeaves || age > kLeaves + kLasts || most < kPieces) return 0;
     uint32_t seed = static_cast<uint32_t>(age * 25) * 2654435761u + 12345;
     auto off = [&] { seed = seed * 1664525u + 1013904223u; return (static_cast<int>(seed >> 16) % 201 - 100) * 0.01f; };
-    float last[3] = {from[0], from[1], from[2]};
+    float last[3];
     for (int k = 0; k < kPieces; ++k) {
-        float part = (k + 1.0f) / kPieces, along = kReach * part * (0.35f + 0.65f * part), wide = 5 + 16 * part;
+        if (k % kStrand == 0) for (int i = 0; i < 3; ++i) last[i] = from[i];
+        float part = (k % kStrand + 1.0f) / kStrand, along = reach * part * (0.35f + 0.65f * part), wide = 5 + 16 * part;
         Streak& s = out[k];
         for (int i = 0; i < 3; ++i) s.tail[i] = last[i], last[i] = s.head[i] = from[i] + way[i] * along + off() * wide;
         s.lightning = true;
@@ -172,7 +174,7 @@ inline int BoltAt(const float from[3], const float way[3], float age, Streak* ou
 }
 
 struct FriendTag {
-    Streak shots[32];
+    Streak shots[kMostStreaks];
     int shotCount = 0;
     std::string name;
     int health = 0, eve = 0;  // percent

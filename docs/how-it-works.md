@@ -35,6 +35,7 @@ Sending everything is not enough: when the two games disagree, one has to be rig
 | A Little Sister | whoever chooses first |
 | A story step | the first game to reach it; the other starts the same script |
 | Where a loose thing came to rest | the game it was moved in; the host's if both moved it |
+| A shot, grenade or bolt | the game of the player who fired it; the other shows a likeness that does no harm |
 | Something held with Telekinesis | the game of the player holding it. The copy in the other game does no harm. |
 | Loot, money, ammo | each player's own; not sent |
 
@@ -75,6 +76,9 @@ inside a feature are caught where possible, so that the feature stops and not th
 | `story` | story scripts, and keeping ways open |
 | `things` | doors, breakable and movable things |
 | `carry` | what is held and thrown with Telekinesis |
+| `flight` | rockets, grenades, mines and bolts of the friend |
+| `props` | decoys, cyclone traps, insect swarms and electrified water |
+| `gait` | which of an enemy's own animations is its walk |
 | `finds` | diaries, plasmids, hacked machines and safes |
 | `travel` | going to another level together |
 | `downed` | going down, being helped up, watching |

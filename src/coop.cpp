@@ -39,11 +39,13 @@ bool g_ready = false;
 bool g_testBody = false, g_testLobby = false;
 bool g_canJoin = false;               // the save guard is in place
 
-std::string Password()
+// The host's own password is kept apart from the last one typed to join a friend:
+// two games open with the same password could not be told apart.
+std::string Password(const wchar_t* whose = L"password")
 {
     char text[128] = {};
     wchar_t wide[128] = {};
-    GetPrivateProfileStringW(L"coop", L"password", L"", wide, 128, g_ini);
+    GetPrivateProfileStringW(L"coop", whose, L"", wide, 128, g_ini);
     WideCharToMultiByte(CP_UTF8, 0, wide, -1, text, sizeof text - 1, nullptr, nullptr);
     return text;
 }
@@ -61,7 +63,7 @@ std::string MakePassword()
         out += c;
         wide += static_cast<wchar_t>(c);
     }
-    return WritePrivateProfileStringW(L"coop", L"password", wide.c_str(), g_ini) ? out : std::string();
+    return WritePrivateProfileStringW(L"coop", L"hostpassword", wide.c_str(), g_ini) ? out : std::string();
 }
 
 // The key the player has the game's "use" on.
@@ -100,7 +102,8 @@ bool TagNow(FriendTag& out)
         if (!g_tagOn) return false;
         out = g_tag;
     }
-    out.shotCount = GhostShots(out.shots, 32);
+    out.shotCount = GhostShots(out.shots, kMostStreaks);
+    out.shotCount += FlightTrails(out.shots + out.shotCount, kMostStreaks - out.shotCount);
     out.seen = g_inSight;
     if (out.elsewhere) return CameraNow(out.camera);
     if (!CameraNow(out.camera)) return false;
@@ -251,6 +254,9 @@ void StepAside()
 enum : uint8_t { kPleaseGo, kGoing, kNotNow };
 std::mutex g_travelLock;               // the strings
 std::string g_travelAsk, g_travelTell, g_travelGo, g_travelTo;  // friend: to ask for; host: to announce, to do; friend: where the host is taking them
+std::string g_travelTold;              // host: where to, told last
+uint64_t g_travelToldAt = 0;
+std::atomic<uint32_t> g_travelGoFor{0};  // host: the player who was asked; another one is in another level
 bool g_travelNo = false;               // host: say that it did not work out
 std::atomic<uint64_t> g_travelGoAt{0}, g_travelToAt{0}, g_travelAskedAt{0};
 std::atomic<bool> g_travelWith{false}, g_travelHost{false};  // both are playing; this is the host
@@ -311,11 +317,22 @@ bool TravelHear(uint64_t now, const std::vector<uint8_t>& note, const char* here
     }
     if (map.empty()) return true;
     if (note[1] == kPleaseGo && g_wire.IsHost()) {
-        if (TravelIsIn(map, here)) return true;  // on the way to them already
+        // The same lever often runs in both games at once, and this one is on its way
+        // then: going again after arriving left the friend waiting for a minute.
+        bool same;
+        {
+            std::lock_guard<std::mutex> hold(g_travelLock);
+            same = !_stricmp(map.c_str(), g_travelTold.c_str()) && now - g_travelToldAt < 30000;
+        }
+        if (!*here || same || TravelIsIn(map, here)) {
+            Log("travel: %s goes to %s as well; already on the way", g_session.FriendName().c_str(), map.c_str());
+            return true;
+        }
         Log("travel: %s goes to %s; so do you", g_session.FriendName().c_str(), map.c_str());
         OverlayNotice((g_session.FriendName() + " is taking you both to " + TravelPlace(map) + ".").c_str());
         std::lock_guard<std::mutex> hold(g_travelLock);
         g_travelGo = way;
+        g_travelGoFor = PlayerObject();
         g_travelGoAt = now;
     } else if (note[1] == kGoing && !g_wire.IsHost()) {
         Log("travel: the host goes to %s; going along", map.c_str());
@@ -336,6 +353,11 @@ void TravelFrame()
     PlayerState me = {};
     uint32_t level = 0, game = 0;
     if (!PlayerNow(me) || !Peek(&level, player + g_t[tLevel].at, 4) || !level) return;
+    if (player != g_travelGoFor) {
+        g_travelGoAt = 0;
+        Log("travel: in another level by now; not going again");
+        return;
+    }
     if (DownedLife()) DownedGetUp();
     uint32_t screens[64] = {}, movie[64] = {}, alarm[64] = {};  // the map of places may be up here as well
     if (ScriptCall(level, g_tn[tScreens], Code(), screens) && screens[0] && ScriptCall(screens[0], g_tn[tPlaying], Code().Name(g_tn[tSphere]), movie) && movie[0])
@@ -357,26 +379,52 @@ void TravelFrame()
     ScriptCall(level, g_tn[tTravel], Code().Text(way.c_str()));
 }
 
-// A fault in one shared part turns that part off, not the game.
+// A fault in one shared part rests that part, not the game and not the others. (Built
+// with /EHa, so that its lock is let go of as well.)
+struct SharedPart { const char* name; void (*frame)(float); int faults; ULONGLONG restUntil; };
+SharedPart g_parts[] = {
+    {"enemies", [](float s) { FoesFrame(s); }, 0, 0}, {"downed", [](float s) { DownedFrame(s, g_inSight); }, 0, 0}, {"story", [](float) { StoryFrame(); }, 0, 0},
+    {"things", [](float) { ThingsFrame(); }, 0, 0}, {"telekinesis", [](float s) { CarryFrame(s); }, 0, 0}, {"shots", [](float s) { FlightFrame(s); }, 0, 0},
+    {"decoys and traps", [](float) { PropsFrame(); }, 0, 0}, {"finds", [](float) { FindsFrame(); }, 0, 0}, {"belongings", [](float) { BagFrame(); }, 0, 0},
+    {"travel", [](float) { TravelFrame(); }, 0, 0}, {"way to the friend", [](float) { GoToFriend(); }, 0, 0}, {"room for the friend", [](float) { StepAside(); }, 0, 0},
+    {"sight of the friend", [](float) { LookForFriend(); }, 0, 0}};
+LONG Fault(const char* part, EXCEPTION_POINTERS* what)
+{
+    // Where, and in what call: without these a fault seen once in an evening stays a riddle.
+    const uintptr_t at = reinterpret_cast<uintptr_t>(what->ExceptionRecord->ExceptionAddress);
+    HMODULE in = nullptr;
+    wchar_t file[MAX_PATH] = L"";
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, reinterpret_cast<LPCWSTR>(at), &in);
+    if (in) GetModuleFileNameW(in, file, MAX_PATH);
+    const wchar_t* name = wcsrchr(file, L'\\');
+    char call[96] = "none", kind[96] = "none";
+    if (g_calling) NameText(g_calling, call, sizeof call), NameText(NameNumber(ClassOf(g_callingOn)), kind, sizeof kind);
+    Log("shared level: %s, fault at %ls+0x%X, call %s on a %s", part, name ? name + 1 : L"?", static_cast<unsigned>(at - reinterpret_cast<uintptr_t>(in)), call, kind);
+    g_calling = 0, g_callingOn = 0;
+    return EXCEPTION_EXECUTE_HANDLER;
+}
+void OffForGood(const SharedPart& p)
+{
+    if (strcmp(p.name, "downed")) return;
+    __try {
+        DownedOff();
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        Log("down: could not be put right");
+    }
+}
 void ShareFrame(float seconds)
 {
-    static bool broken = false;
-    if (broken) return;
-    __try {
-        FoesFrame(seconds);
-        DownedFrame(seconds, g_inSight);
-        StoryFrame();
-        ThingsFrame();
-        CarryFrame(seconds);
-        FindsFrame();
-        BagFrame();
-        TravelFrame();
-        GoToFriend();
-        StepAside();
-        LookForFriend();
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        broken = true;
-        Log("shared level: the game faulted (0x%08lX); turned off until restart", GetExceptionCode());
+    const ULONGLONG now = GetTickCount64();
+    for (SharedPart& p : g_parts) {
+        if (p.faults >= 4 || now < p.restUntil) continue;
+        __try {
+            p.frame(seconds);
+        } __except (Fault(p.name, GetExceptionInformation())) {
+            ++p.faults, p.restUntil = now + 5000;
+            Log("shared level: %s faulted (0x%08lX), %s", p.name, GetExceptionCode(), p.faults >= 4 ? "off until restart" : "resting for 5 s");
+            if (p.faults >= 4) OffForGood(p);
+            if (p.faults >= 4) OverlayNotice("Part of the co-op stopped working. Restart BioShock when you can.");
+        }
     }
 }
 
@@ -536,6 +584,7 @@ void ShareWorld(uint64_t now, bool inLevel, const PlayerState& local)
     if (!allowed && (now - blockedAt < 3000 || !PlayerAlive())) return;
     blockedAt = 0;
     StoryMark();
+    FindsMark();
     WorldAskSave(!allowed);
     saving = true;
 }
@@ -679,7 +728,7 @@ void ShowLobby(uint64_t now, bool waiting)  // waiting: this player is the frien
         if (!host) {
             s.line = "Waiting for " + s.friendName + " to start the game...";
         } else {
-            s.password = Password();
+            s.password = Password(L"hostpassword");
             if (s.friendIn) s.line = "Choose how to start. You go in together.";
             else if (g_wire.Where() == Link::Way::InLobby || g_local) s.line = "Invite a friend, or tell them the password.";
             else if (g_wire.Active()) s.line = "Opening the lobby...";
@@ -743,6 +792,7 @@ void ShowJoin(bool inLevel = false)
                                  : std::string("You are both going to ") + TravelPlace(to) + ".";
         screen.percent = percent;
         screen.button = "LEAVE";
+        screen.note = "To leave co-op, press LEAVE, or Esc twice.";
         OverlaySetJoin(screen);
         return;
     }
@@ -761,7 +811,7 @@ void EnterWorld(uint64_t now, bool inLevel)
 {
     static uint32_t before = 0;
     static bool waiting = false, loading = false, wasOn = false;
-    static uint64_t loadingSince = 0;
+    static uint64_t loadingSince = 0; static uint64_t readAt = 0; static bool late = false;
     static std::vector<uint8_t> bytes;
     static bool fresh = false;  // it is a new game, started together
 
@@ -795,9 +845,14 @@ void EnterWorld(uint64_t now, bool inLevel)
     if (loading) {
         LoadStep step = WorldLoading();
         if (step == LoadStep::Failed) fail = Fail::Load;
-        arrived = step == LoadStep::Read && inLevel && WorldIsHosts() && PlayerObject() != before &&
+        if (step != LoadStep::Read) readAt = 0;
+        else if (!readAt) readAt = now;
+        // The new player can be where the old one was in memory.
+        arrived = step == LoadStep::Read && inLevel && WorldIsHosts() && (PlayerObject() != before || now - readAt > 4000) &&
                   now - loadingSince > 2000;
         if (arrived) {
+            late = false;
+            FindsMark(true);
             std::lock_guard<std::mutex> hold(g_travelLock);
             PlayerState in = {};
             const bool trip = g_travelToAt && now - g_travelToAt < 300000 && ReadPlayer(in) && TravelIsIn(g_travelTo, in.path);
@@ -810,6 +865,19 @@ void EnterWorld(uint64_t now, bool inLevel)
             loading = false;
             if (g_following) Log("world: with the host in their save, after %.1f s", (now - g_following) / 1000.0);
             g_following = 0;
+        }
+    }
+    // Given up on, by a lost line, but the game went on and read it after all.
+    if (late && !loading) {
+        const LoadStep step = WorldLoading();
+        if (step == LoadStep::Failed) late = false;
+        else if (step == LoadStep::Read && inLevel && WorldIsHosts() && g_join.phase == JoinFlow::Joined && (!readAt ? (readAt = now, false) : now - readAt > 4000)) {
+            std::lock_guard<std::mutex> hold(g_travelLock);
+            PlayerState in = {};
+            BagArrived(false, g_travelToAt && now - g_travelToAt < 300000 && ReadPlayer(in) && TravelIsIn(g_travelTo, in.path));
+            g_travelTo.clear(), g_travelToAt = 0, g_travelAskedAt = 0;
+            late = false;
+            Log("world: in the host's save after all");
         }
     }
     bool with = g_join.phase == JoinFlow::Joined && g_session.Connected();
@@ -825,6 +893,7 @@ void EnterWorld(uint64_t now, bool inLevel)
             Log("world: no longer going along with the host's save");
             if (with) OverlayNotice("The host's save did not reach you. Leave and join again.");
             g_following = 0;
+            late = loading, readAt = 0;
             loading = false;
         }
     }
@@ -923,7 +992,14 @@ bool TravelBegins(uint32_t function, uint32_t level, uint32_t locals)
     if (g_travelHost) {
         if (Peek(&next, level + g_t[tNext].at, sizeof next) && next.count > 1) return false;  // already leaving
         std::lock_guard<std::mutex> hold(g_travelLock);
+        // Only just arrived there: that is the same lever once more, from the other game.
+        if (TravelIsIn(TravelMap(to), here) && !_stricmp(TravelMap(to).c_str(), g_travelTold.c_str()) && now - g_travelToldAt < 60000) {
+            Log("travel: you are in %s already; not going again", TravelMap(to).c_str());
+            return true;
+        }
         g_travelTell = to;
+        g_travelTold = TravelMap(to);
+        g_travelToldAt = now;
         Log("travel: you go to %s; telling your friend", to.c_str());
         g_hostLeaves = true;
         return false;
@@ -941,6 +1017,8 @@ static void BeforeSave()
     GhostStepOut();
     ThingsBeforeSave();
     FoesBeforeSave();
+    FlightBeforeSave();
+    PropsBeforeSave();
 }
 
 void CoopInit()
@@ -980,6 +1058,18 @@ void CoopCommand(const char* what)
         Log("lobby: %s", what);
         g_lobbyOpen = false;
         MenuGo(is("newgame") ? "new" : is("continue") ? "continue" : "load");
+        return;
+    }
+    if (strncmp(what, "password:", 9) == 0) {  // typed in the lobby
+        const std::string password = what + 9;
+        if (password.empty() || !g_wire.IsHost() || g_session.Connected()) return;
+        WritePrivateProfileStringW(L"coop", L"hostpassword", std::wstring(password.begin(), password.end()).c_str(), g_ini);
+        Log("lobby: a new password");
+        if (g_local) return;
+        const std::string tag = DeriveFromPassword(password, "lobby-tag");
+        if (tag.empty()) return;
+        g_session.SetPassword(password);
+        g_link.Retag(tag);
         return;
     }
     if (is("closefriends")) {
@@ -1070,7 +1160,7 @@ void CoopCommand(const char* what)
         return;
     }
     bool host = strcmp(what, "host") == 0;
-    std::string password = Password();
+    std::string password = Password(host ? L"hostpassword" : L"password");
     if (password.empty() && host) password = MakePassword();
     if (password.empty()) {
         Log("co-op: put the host's password in bscoop.ini first");
@@ -1114,6 +1204,7 @@ void CoopTick()
     ULONGLONG now = GetTickCount64();
     // A friend counts as being in the level only once it is the host's.
     bool together = g_wire.IsHost() || g_join.phase == JoinFlow::Joined;
+    DownedHolding(inLevel ? local.weapon : 0);
     g_session.Tick(now, inLevel && together && g_session.Connected() ? &local : nullptr);
 
     if (g_wire.IsHost()) ShareWorld(now, inLevel, local);
@@ -1195,6 +1286,9 @@ void CoopTick()
         } else {
             here = false;
         }
+        bool older = false;
+        if (g_session.TakeMisfit(older))
+            OverlayNotice(older ? "Your friend could not join: their co-op mod is out of date." : "Your friend could not join: your co-op mod is out of date.");
         // The world stops only when both have paused.
         bool shared = at && !solo && g_session.Connected();
         g_kinHere = shared;
@@ -1226,6 +1320,8 @@ void CoopTick()
                       shared && at->paused && local.paused);
         ThingsPrepare(shared, g_wire.IsHost());
         CarryPrepare(shared);
+        FlightPrepare(shared);
+        PropsPrepare(shared);
         FindsPrepare(shared);
         StoryPrepare(shared, shared ? at->location : nullptr, shared ? at->rotation[1] : 0);
         static int said = -1;
@@ -1288,9 +1384,11 @@ void CoopTick()
         OverlayNotice("Your friend moved the story on. You are with them now.");
     }
 
+    // Loading, or alone again: this player's levers are their own.
+    if (!inLevel && !g_session.Connected()) g_travelWith = false;
     if (inLevel) TravelPrepare(g_session.Connected() && (g_wire.IsHost() ? g_session.HasFriendState() : g_join.phase == JoinFlow::Joined && WorldIsHosts()), g_wire.IsHost());
     std::vector<uint8_t> note;
-    while (g_session.TakeNote(note)) LobbyHear(note, g_join.phase) || TravelHear(now, note, inLevel ? local.path : "") || FoesHear(now, note) || StoryHear(now, note) || ThingsHear(note) || CarryHear(note) || FindsHear(note);
+    while (g_session.TakeNote(note)) LobbyHear(note, g_join.phase) || TravelHear(now, note, inLevel ? local.path : "") || FoesHear(now, note) || StoryHear(now, note) || ThingsHear(note) || CarryHear(note) || FlightHear(note) || PropsHear(note) || FindsHear(note);
     if (g_session.Connected()) {
         static const NoteSender send = [](const std::vector<uint8_t>& m, bool reliable) { return g_session.SendNote(m, reliable); };
         TravelTalk();
@@ -1298,6 +1396,8 @@ void CoopTick()
         StoryTalk(send);
         ThingsTalk(send);
         CarryTalk(send);
+        FlightTalk(send);
+        PropsTalk(now, send);
         FindsTalk(send);
     }
 

@@ -7,6 +7,10 @@
 #include <cstdio>
 #include <cstring>
 
+// The game itself is not here.
+bool Peek(void*, uint32_t, uint32_t) { return false; }
+uint32_t FindObject(const char*, const char*) { return 0; }
+
 void Log(const char* fmt, ...)
 {
     va_list a;

@@ -18,14 +18,12 @@ NORMAL = {
 COOP = 11
 # Each entry's text boxes, named by the patcher: the shadow and the lettering.
 BOXES = ('bsa', 'bsb')
-MAIN, HOSTING, JOINING = 1, 2, 3
+MAIN, JOINING = 1, 3
 # page -> {slot: (text, action)}. An action of None cannot be chosen (status
 # lines); a number opens that page, 0 being the game's own menu. Slots left out
 # are hidden.
 PAGES = {
-    MAIN: {0: ('START CO-OP', HOSTING), 1: ('JOIN CO-OP', JOINING), 2: ('BACK', 0)},
-    HOSTING: {0: ('PASSWORD', 'password'), 1: ('START HOSTING', 'start'),
-              2: ('BACK', MAIN)},
+    MAIN: {0: ('START CO-OP', 'start'), 1: ('JOIN CO-OP', JOINING), 2: ('BACK', 0)},
     JOINING: {0: ('PASSWORD', 'password'), 1: ('CONNECT', 'join'), 2: ('BACK', MAIN),
               11: ('', None)},         # status line, blank until there is news
 }
@@ -138,11 +136,11 @@ def go(page):
 
 def start_hosting():
     """Opens the lobby, which the mod draws over this page. "saved" says that
-    there is a saved game to continue. Without a password the mod makes one up:
-    a friend can be invited, or told the one the lobby shows."""
-    row = next(i for i, (_, what) in PAGES[HOSTING].items() if what == 'start')
+    there is a saved game to continue. The lobby shows the password, which the mod
+    made up the first time, and lets the host change it."""
+    row = next(i for i, (_, what) in PAGES[MAIN].items() if what == 'start')
     go_in = when(get('bsV0'), geturl(URL, 'do saved')) + geturl(URL, 'do host')
-    return when(on_page(HOSTING), when(is_row(row), go_in + push(Undefined) + RETURN))
+    return when(on_page(MAIN), when(is_row(row), go_in + push(Undefined) + RETURN))
 
 LEVELS = ('EasyModeSelected', 'NormalModeSelected', 'HardModeSelected', 'ExtremeModeSelected')
 
@@ -192,8 +190,7 @@ def on_choose(sound):
 def on_cancel():
     """Goes at the start of CancelOrExit: Escape goes back a page, not to quit."""
     done = push(Undefined) + RETURN
-    return (when(on_page(MAIN), leave() + done) + when(on_page(HOSTING), show(MAIN) + done)
-            + when(on_page(JOINING), show(MAIN) + done))
+    return when(on_page(MAIN), leave() + done) + when(on_page(JOINING), show(MAIN) + done)
 
 def on_load():
     return put('bsPage', push(0)) + set_slot(COOP, 'Selectable', push(True)) + geturl(URL, 'ready')

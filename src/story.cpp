@@ -78,6 +78,7 @@ std::atomic<bool> g_brought{false};
 // Scripts that take the player's hands or legs, or are part of a scene that does.
 // Some walk the player to a spot and wait until they are there, however far.
 std::map<uint32_t, std::vector<uint32_t>> g_byLabel;  // while the level is looked through
+Field g_moves[3] = {{"ActionTeleportPawnToLocation", "PawnLabel", 0}, {"ActionSetOrUnsetInputContext", "Context", 0}, {"ActionSetOrUnsetInputContext", "Unset", 0}};
 bool TakesControl(uint32_t script, int depth)
 {
     uint32_t list[2] = {};
@@ -87,7 +88,17 @@ bool TakesControl(uint32_t script, int depth)
         char kind[64] = "";
         NameText(NameNumber(ClassOf(action)), kind, sizeof kind);
         if (!strcmp(kind, "ActionForcePlayerMove") || !strcmp(kind, "ActionDisablePlayerMovement") ||
-            !strcmp(kind, "ActionPlayScriptedHandAnimation") || !strcmp(kind, "ActionChangeLevel")) return true;
+            !strcmp(kind, "ActionPlayScriptedHandAnimation") || !strcmp(kind, "ActionChangeLevel") || !strcmp(kind, "ActionStartScriptedHandAnimationSequence")) return true;
+        // The same by other means: put somewhere, or the keys taken away altogether.
+        char word[64] = "";
+        if (!strcmp(kind, "ActionTeleportPawnToLocation") && g_moves[0].at) {
+            NameText(static_cast<int>(Get(action + g_moves[0].at)), word, sizeof word);
+            if (!_stricmp(word, "Player")) return true;
+        }
+        if (!strcmp(kind, "ActionSetOrUnsetInputContext") && g_moves[1].at && g_moves[2].at && !(Get(action + g_moves[2].at) & 1)) {
+            NameText(static_cast<int>(Get(action + g_moves[1].at)), word, sizeof word);
+            if (!_stricmp(word, "NullInput") || !_stricmp(word, "MovementOnly")) return true;
+        }
         if (strstr(kind, "ExecuteScript")) {
             auto it = g_byLabel.find(Get(action + 0x7C));
             if (it != g_byLabel.end()) for (uint32_t child : it->second) if (child != script && TakesControl(child, depth + 1)) return true;
@@ -104,7 +115,11 @@ bool Personal(const char* on, const char* label)
                                        "MessagePlayerSavedGatherer", "MessagePlayerPacifiedGatherer", "MessagePlayerCollectedGatherer",
                                        "MessagePlayerStartedSavingGatherer", "MessagePlayerStartedPacifyingGatherer"};
     for (const char* o : kOwn) if (!_stricmp(on, o)) return true;
-    return !_stricmp(label, "BloodAlcoholLevel") || !_strnicmp(label, "SlotMachine", 11);  // each plays with their own money
+    return !_stricmp(label, "BloodAlcoholLevel") || !_strnicmp(label, "SlotMachine", 11) ||  // each plays with their own money
+           !_strnicmp(label, "Present_", 8) ||  // and has their own gift from Tenenbaum
+           !_stricmp(label, "PlayerGotCrossbowScript") ||  // Cohen's too: this takes the present away
+           (!_strnicmp(label, "Supply", 6) && strstr(label, "pickup")) ||  // the last fight: each picks up their own
+           !_stricmp(label, "KillPawn");  // Hephaestus: whoever fell in, and nobody else
 }
 
 void Describe(uint32_t script, char* out, int size)
@@ -404,9 +419,10 @@ void __fastcall OnInterpret(void* self, void*, void* frame, void* result)
         auto parent = g_rootOf.find(Get(locals + 4));
         if (parent != g_rootOf.end()) { const uint32_t root = parent->second; g_rootOf[script] = root; }
         else g_rootOf.erase(script);
-        ++g_inChild;
-        g_interpret(self, frame, result);
-        --g_inChild;
+        {
+            Meanwhile<int> in(g_inChild, g_inChild + 1);
+            g_interpret(self, frame, result);
+        }
         if (tell) Told(script, queued);
         return;
     }
@@ -509,6 +525,7 @@ void StoryPrepare(bool together, const float kinAt[3], int kinYaw)
         std::map<uint32_t, Part> scripts;
         std::map<uint64_t, uint32_t> byId;
         g_byLabel.clear();
+        FindFields(g_moves, 3);
         int kind = 0;
         const char* script[] = {"Script"};
         FindNameNumbers(script, 1, &kind);
@@ -544,6 +561,7 @@ void StoryPrepare(bool together, const float kinAt[3], int kinYaw)
                 give = Get(Get(o + g_ask[kFilter].at) + g_ask[kActual].at);
                 if (give) FullName(give, cls, sizeof cls);
                 own = StoryItemOf(cls);
+                if (!_stricmp(label, "EnableApiaryRepop")) own = -1;  // gotEnzyme tells of the same one
             }
             scripts[o] = {id, Personal(on, label), false, item, CauseOf(on), own, own < 0 ? 0 : give, on, !_stricmp(label, "TheaterFight_AtlasVO")};
             g_byLabel[Get(o + g_f[kLabel].at)].push_back(o);
@@ -655,6 +673,14 @@ void StoryFrame()
             }
             const Part& part = g_scripts[it->second];
             if (!g_book.Heard(w.id, now, part.cause)) continue;
+            // The lift in Fort Frolic roots its rider to the spot: not one who is elsewhere.
+            char map[64] = "";
+            PathText(it->second, map, sizeof map);
+            if (!_strnicmp(what, "LiftButtonFreeze", 16) && g_kinSeen && !strstr(map, "Gauntlet") &&
+                std::hypot(std::hypot(me.location[0] - g_kinAt[0], me.location[1] - g_kinAt[1]), me.location[2] - g_kinAt[2]) > 300) {
+                Log("story: %s is for the one on the lift", what);
+                continue;
+            }
             g_whys[it->second] = w.why;
             Log("story: %s starts, set off by your friend", what);
             start.push_back(it->second);
@@ -707,9 +733,8 @@ void StoryFrame()
     }
     for (uint32_t s : start) {
         ForFriend(s);
-        g_ours = true;
+        Meanwhile<bool> ours(g_ours, true);
         ScriptCall(s, g_startName, Code());
-        g_ours = false;
     }
 }
 
@@ -783,9 +808,11 @@ bool StoryTestStart(uint32_t script)  // as if something in this game had set it
     }
     if (tell) g_rootOf.erase(script);
     if (DownedLife() && IsScene(script)) DownedGetUp();
-    g_ours = true;
-    bool ok = ScriptCall(script, g_startName, Code());
-    g_ours = false;
+    bool ok;
+    {
+        Meanwhile<bool> ours(g_ours, true);
+        ok = ScriptCall(script, g_startName, Code());
+    }
     if (tell) Told(script, QueueLength(script));
     return ok;
 }

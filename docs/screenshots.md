@@ -1,7 +1,7 @@
 # Screenshots
 
 Taken in the game, most of them while two players on two PCs went through the story. Some show levels from later in the
-game, or were taken with a newer version than the one published here.
+game.
 
 ## Menus
 

@@ -14,25 +14,39 @@ inline bool Sound(const Placed& p)
     return true;
 }
 
-// On fire, frozen, shocked: one bit each. Told when it begins, not when it has burned out.
+// On fire, frozen or shocked: one bit each, and when it ends by the level's clock. Told when it
+// begins or is made longer, and now and then while it lasts, as a word can be lost.
 class Alight {
 public:
-    uint8_t Step(uint8_t now)  // each look at it; what began here since the last
+    uint8_t Step(const float until[3], float time, uint64_t now)  // what to tell of
     {
-        const uint8_t news = known_ ? now & ~on_ : 0;
-        known_ = true, on_ = now;
+        uint8_t news = 0;
+        for (int i = 0; i < 3; ++i) {
+            if (!known_) { told_[i] = until[i]; continue; }
+            if (until[i] <= time) { mine_[i] = 0; continue; }
+            if (until[i] > told_[i] + 0.4f) told_[i] = until[i];
+            else if (!mine_[i] || now - mine_[i] < 2000 || until[i] - time < 0.7f) continue;
+            news |= 1 << i, mine_[i] = now;
+        }
+        known_ = true;
         return news;
     }
-    uint8_t Take(uint8_t theirs)  // what began in the friend's game; what to bring about here
+    // `left` in tenths of a second, as the friend's game has it; what to bring about here.
+    uint8_t Take(uint8_t states, const uint8_t left[3], const float until[3], float time)
     {
-        const uint8_t fresh = theirs & ~on_;
-        known_ = true, on_ |= theirs;
+        uint8_t fresh = 0;
+        for (int i = 0; i < 3; ++i) {
+            const float theirs = time + left[i] * 0.1f;
+            if (!(states & 1 << i) || theirs <= (until[i] > time ? until[i] : time) + 0.4f) continue;
+            fresh |= 1 << i, told_[i] = theirs, mine_[i] = 0;
+        }
         return fresh;
     }
 
 private:
     bool known_ = false;
-    uint8_t on_ = 0;
+    float told_[3] = {};
+    uint64_t mine_[3] = {};  // told of by this player, and when
 };
 
 class Resting {

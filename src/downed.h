@@ -140,6 +140,25 @@ private:
 // A menu, a training film or a hacking game would stop the world for one player. With
 // the friend playing on it does not, so nothing may hurt whoever is looking at one,
 // nor in the moment after, when they do not see yet what is coming.
+// The score of a photo holds a player still for some seconds. Its points are counted
+// already; with the friend playing on it is put away early.
+class PhotoLook {
+public:
+    static constexpr uint64_t kLong = 1300;
+    // Once a frame; `shown`: the camera is in the hands and a screen is open. True: put it away.
+    bool Enough(bool shown, uint64_t now)
+    {
+        if (!shown) { since_ = 0; return false; }
+        if (!since_) since_ = now, asked_ = 0;
+        if (now - since_ < kLong || now - asked_ < 500) return false;
+        asked_ = now;
+        return true;
+    }
+
+private:
+    uint64_t since_ = 0, asked_ = 0;
+};
+
 class Shelter {
 public:
     static constexpr uint64_t kAfter = 1500;

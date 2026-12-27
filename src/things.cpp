@@ -33,15 +33,22 @@ struct Thing {
     bool door, moves;
     float health;
     bool dead;
+    float at[3];      // when last looked at
     bool held;        // a door open here only because the friend is in it
     uint64_t heldAt;
     uint64_t shutOutAt;  // since when it is locked here with the friend in it
     bool forFriend;   // it moves because of that, and will until it is shut again
     Resting rest;
     Alight alight;
+    float told, first[3];  // health as both have it; where it was at the start
+    uint64_t hitAt;
+    bool shut;             // a door locked here when last looked at
+    uint64_t openSince;    // unlocked here since
 };
 #pragma pack(push, 1)
-struct Lit { uint64_t id; uint8_t states; };
+struct Lit { uint64_t id; uint8_t states; float at[3]; uint8_t left[3]; };
+struct Broken { uint64_t id; float at[3]; uint8_t states; };  // in which state it was
+struct Hit { uint64_t id; float health; };
 #pragma pack(pop)
 
 std::mutex g_lock;
@@ -49,9 +56,16 @@ std::map<uint32_t, Thing> g_things;         // by object
 std::map<uint64_t, uint32_t> g_byId;
 std::set<uint64_t> g_open, g_said, g_theirs;  // doors this player is in; as last told; the friend's
 bool g_openNews = false;
-std::vector<uint64_t> g_broken, g_break;    // to tell; to do here
+std::vector<Broken> g_broken, g_break;     // to tell; to do here
 std::vector<Placed> g_moved, g_place;       // the same
 std::vector<Lit> g_lit, g_light;            // and the same
+std::vector<Hit> g_hit, g_hurt;             // damaged, not broken
+std::vector<uint64_t> g_unlocked;           // doors that were unlocked here, to tell of
+std::map<uint64_t, uint64_t> g_unlock;      // and there, since
+bool g_movedAll = false;                    // the host has told where everything is by now
+std::vector<Broken> g_all, g_theirAll;      // all that broke in this visit, told again now and then
+size_t g_allNext = 0;
+uint64_t g_foundAt = 0, g_togetherSince = 0, g_doorsAt = 0, g_allAt = 0;
 uint32_t g_forPlayer = 0;
 bool g_together = false, g_host = false;
 uint64_t g_togetherAt = 0;
@@ -60,6 +74,10 @@ uint32_t Get(uint32_t at) { uint32_t v = 0; Peek(&v, at, 4); return v; }
 float GetF(uint32_t at) { float v = 0; Peek(&v, at, 4); return v == v ? v : 0; }
 bool Is(uint32_t object, int bit) { return (Get(object + g_bit[bit].field.at) & g_bit[bit].mask) != 0; }
 bool Still(uint32_t object, const Thing& t) { return NameNumber(object) == t.name && NameSuffix(object) == t.suffix && !Is(object, kGone); }
+
+// Both have been in this level for a while. Right after the host has loaded a save, the
+// other is still in the level as it was before.
+bool Settled(uint64_t now) { return g_foundAt && now - g_foundAt > 60000 && g_togetherSince && now - g_togetherSince > 40000; }
 
 void Say(const char* what, uint32_t object)
 {
@@ -90,8 +108,11 @@ void Find(uint32_t player)
         t.suffix = NameSuffix(o);
         t.id += static_cast<uint64_t>(t.suffix) * 0x9E3779B97F4A7C15ull;
         t.door = door;
-        t.moves = !door && IsKind(o, "PhysicalReactiveActor");
+        t.moves = !door && (IsKind(o, "PhysicalReactiveActor") || IsKind(o, "PhysicalStaticMeshContainer") || IsKind(o, "SecurityCameraDeadBody"));
+        t.shut = door && Is(o, kLocked);
+        Peek(t.first, o + g_f[kLocation].at, sizeof t.first);
         t.health = door ? 0 : GetF(o + g_f[kHealth].at);
+        t.told = t.health;
         t.dead = !door && t.health <= 0;
         doors += door;
         moving += t.moves;
@@ -101,8 +122,9 @@ void Find(uint32_t player)
     std::lock_guard<std::mutex> hold(g_lock);
     const bool fresh = player != g_forPlayer;
     if (fresh) {
-        g_open.clear(), g_said.clear(), g_theirs.clear(), g_broken.clear(), g_break.clear(), g_moved.clear(), g_place.clear(), g_lit.clear(), g_light.clear();
+        g_open.clear(), g_said.clear(), g_theirs.clear(), g_broken.clear(), g_break.clear(), g_moved.clear(), g_place.clear(), g_lit.clear(), g_light.clear(), g_hit.clear(), g_hurt.clear(), g_unlocked.clear(), g_unlock.clear();
         g_openNews = false;
+        g_all.clear(), g_theirAll.clear(), g_allNext = 0, g_foundAt = GetTickCount64();
     } else {
         for (auto& p : things) {
             auto old = g_things.find(p.first);
@@ -141,6 +163,26 @@ void Doors(uint32_t player, uint64_t now)
         Thing& t = p.second;
         if (!t.door || !Still(p.first, t)) continue;
         const bool moving = Is(p.first, kMoving);
+        // A door that is unlocked in one game, and stays so, is not to shut the other
+        // player out. Mostly a script unlocks it in both; this is for when it does not.
+        const bool locked = Is(p.first, kLocked);
+        if (locked) t.shut = true, t.openSince = 0;
+        else if (t.shut) {
+            if (!t.openSince) t.openSince = now;
+            else if (now - t.openSince > 8000) {
+                t.shut = false, t.openSince = 0;
+                if (g_together && g_unlocked.size() < 40) g_unlocked.push_back(t.id);
+            }
+        }
+        const auto u = g_unlock.find(t.id);
+        if (u != g_unlock.end()) {
+            if (locked && !Is(p.first, kBroken)) {
+                ScriptCall(p.first, g_call[kUnlock], Code());
+                Say("unlocked: it has been for your friend for a while", p.first);
+                t.shut = false;
+            }
+            g_unlock.erase(u);
+        }
         const bool theirs = g_together && g_theirs.count(t.id) != 0;
         bool nobody = false;
         const bool me = moving && PlayerIn(p.first, player, nobody);
@@ -174,6 +216,21 @@ void Doors(uint32_t player, uint64_t now)
     if (g_open != g_said) g_openNews = true;
 }
 
+// To where it is in the friend's game, before it goes up in flames or to pieces here:
+// a barrel's blast and fire would be in another place.
+void PutThere(uint32_t object, Thing& t, const float at[3], uint64_t now)
+{
+    float here[3];
+    if (!t.moves || !Peek(here, object + g_f[kLocation].at, sizeof here)) return;
+    for (int i = 0; i < 3; ++i) if (!std::isfinite(at[i]) || std::fabs(at[i]) > 1e6f) return;
+    if (at[0] == 0 && at[1] == 0 && at[2] == 0) return;
+    const float apart = std::fabs(at[0] - here[0]) + std::fabs(at[1] - here[1]) + std::fabs(at[2] - here[2]);
+    if (apart < 25) return;
+    t.rest.Take(at, now, false);
+    ScriptCall(object, g_call[kSetLocation], Code().Vector(at).Bool(true));
+    Say("put where your friend has it", object);
+}
+
 void Loose(uint64_t now)
 {
     const bool timed = g_clock[0].at && g_clock[1].at;
@@ -184,33 +241,84 @@ void Loose(uint64_t now)
         if (it == g_byId.end()) continue;
         Thing& t = g_things[it->second];
         if (t.door || t.dead || !Still(it->second, t)) continue;
-        const uint8_t begin = t.alight.Take(l.states);
+        float until[kStates] = {};
+        for (int i = 0; i < kStates; ++i) if (g_until[i].at) until[i] = GetF(it->second + g_until[i].at);
+        if (!timed) continue;
+        const uint8_t begin = t.alight.Take(l.states, l.left, until, time);
+        if (begin) PutThere(it->second, t, l.at, now);
         for (int i = 0; i < kStates; ++i)
             if (begin & 1 << i) {
-                ScriptCall(it->second, g_call[kSetBurning + i], Code().Float(1.0f).Object(g_forPlayer));
-                Say((std::string(kLit[i]) + " by your friend").c_str(), it->second);
+                const bool already = until[i] > time;
+                if (!already) ScriptCall(it->second, g_call[kSetBurning + i], Code().Float(1.0f).Object(g_forPlayer));
+                if (g_until[i].at && GetF(it->second + g_until[i].at) > time)
+                    *reinterpret_cast<float*>(static_cast<uintptr_t>(it->second + g_until[i].at)) = time + l.left[i] * 0.1f;
+                if (!already) Say((std::string(kLit[i]) + " by your friend").c_str(), it->second);
             }
     }
     g_light.clear();
+    for (const Hit& h : g_hurt) {
+        auto it = g_byId.find(h.id);
+        if (it == g_byId.end()) continue;
+        Thing& t = g_things[it->second];
+        const float health = GetF(it->second + g_f[kHealth].at);
+        if (t.door || t.dead || !Still(it->second, t) || h.health <= 0 || health <= h.health + 0.5f) continue;
+        ScriptCall(it->second, g_call[kDamage], Code().Byte(18).Float(health - h.health).Float(1.0f).Object(0));
+        const float left = GetF(it->second + g_f[kHealth].at);
+        if (left > h.health) *reinterpret_cast<float*>(static_cast<uintptr_t>(it->second + g_f[kHealth].at)) = h.health;
+        t.told = left > 0 && left < h.health ? left : h.health;
+        Say("damaged by your friend", it->second);
+    }
+    g_hurt.clear();
+    // What moved before the friend was here, or while the line was down.
+    if (!Settled(now)) g_movedAll = false;
+    else if (g_host && !g_movedAll) {
+        g_movedAll = true;
+        for (auto& p : g_things) {
+            Placed at = {p.second.id, {}, {}};
+            if (!p.second.moves || p.second.dead || !Still(p.first, p.second) || g_moved.size() >= 200) continue;
+            if (!Peek(at.at, p.first + g_f[kLocation].at, sizeof at.at) || !Peek(at.turn, p.first + g_f[kRotation].at, sizeof at.turn)) continue;
+            float far2 = 0;
+            for (int i = 0; i < 3; ++i) far2 += (at.at[i] - p.second.first[i]) * (at.at[i] - p.second.first[i]);
+            if (far2 > 40 * 40) g_moved.push_back(at);
+        }
+    }
     for (auto& p : g_things) {
         Thing& t = p.second;
         if (t.door || t.dead) continue;
         if (NameNumber(p.first) != t.name || NameSuffix(p.first) != t.suffix) continue;
         float health = GetF(p.first + g_f[kHealth].at);
+        float until[kStates] = {};
+        uint8_t on = 0;
+        for (int i = 0; timed && i < kStates; ++i)
+            if (g_until[i].at && (until[i] = GetF(p.first + g_until[i].at)) > time) on |= 1 << i;
         if (health <= 0) {
             t.dead = true;
-            if (g_broken.size() < 200) g_broken.push_back(t.id);
+            float at[3];
+            if (Peek(at, p.first + g_f[kLocation].at, sizeof at) && (at[0] != 0 || at[1] != 0)) memcpy(t.at, at, sizeof at);
+            if (g_broken.size() < 200) g_broken.push_back({t.id, {t.at[0], t.at[1], t.at[2]}, on});
+            if (g_all.size() < 400) g_all.push_back({t.id, {t.at[0], t.at[1], t.at[2]}, on});
             Say("broken", p.first);
             continue;
         }
         t.health = health;
+        if (health > t.told) t.told = health;
+        else if (health < t.told - 0.5f && now - t.hitAt > 250) {
+            t.told = health, t.hitAt = now;
+            if (g_hit.size() < 200) g_hit.push_back({t.id, health});
+        }
+        Peek(t.at, p.first + g_f[kLocation].at, sizeof t.at);
         if (timed) {
-            uint8_t on = 0;
-            for (int i = 0; i < kStates; ++i) if (g_until[i].at && GetF(p.first + g_until[i].at) > time) on |= 1 << i;
-            const uint8_t news = t.alight.Step(on);
+            const uint8_t news = t.alight.Step(until, time, now);
             if (news && g_lit.size() < 200) {
-                g_lit.push_back({t.id, news});
-                for (int i = 0; i < kStates; ++i) if (news & 1 << i) Say(kLit[i], p.first);
+                Lit l = {t.id, news, {t.at[0], t.at[1], t.at[2]}, {}};
+                for (int i = 0; i < kStates; ++i) {
+                    const float left = (until[i] - time) * 10;
+                    l.left[i] = static_cast<uint8_t>(left <= 0 ? 0 : left > 250 ? 250 : left);
+                    static std::map<uint64_t, uint64_t> said;
+                    if (said.size() > 300) said.clear();
+                    if (news & 1 << i && now - said[t.id * 3 + i] > 10000) said[t.id * 3 + i] = now, Say(kLit[i], p.first);
+                }
+                g_lit.push_back(l);
             }
         }
         if (!t.moves || Is(p.first, kGone)) continue;
@@ -218,16 +326,36 @@ void Loose(uint64_t now)
         if (!Peek(at.at, p.first + g_f[kLocation].at, sizeof at.at) || !Peek(at.turn, p.first + g_f[kRotation].at, sizeof at.turn)) continue;
         if (t.rest.Step(at.at, now) && g_moved.size() < 200) g_moved.push_back(at);
     }
-    for (uint64_t id : g_break) {
-        auto it = g_byId.find(id);
+    // Told again, and still whole here: the first word was lost, as while this game loaded.
+    for (const Broken& b : g_theirAll) {
+        auto it = g_byId.find(b.id);
+        if (it == g_byId.end() || g_things[it->second].dead || !Still(it->second, g_things[it->second])) continue;
+        Log("drift: a thing broken for your friend is whole here");
+        g_break.push_back(b);
+    }
+    g_theirAll.clear();
+    for (const Broken& b : g_break) {
+        auto it = g_byId.find(b.id);
         if (it == g_byId.end()) continue;
         Thing& t = g_things[it->second];
         if (t.dead || !Still(it->second, t)) continue;
         t.dead = true;
+        PutThere(it->second, t, b.at, now);
+        // On fire, frozen or shocked as it was there: some go another way then.
+        static const uint8_t kBy[kStates][2] = {{4, 12}, {2, 13}, {0, 14}};
+        std::vector<uint8_t> types;
+        for (int i = 0; i < kStates; ++i)
+            if (b.states & 1 << i) {
+                if (timed && g_until[i].at && GetF(it->second + g_until[i].at) <= time) ScriptCall(it->second, g_call[kSetBurning + i], Code().Float(1.0f).Object(g_forPlayer));
+                types.insert(types.end(), kBy[i], kBy[i] + 2);
+            }
         // Many things give way to one kind of damage only: plain first, then the others.
-        for (int type = -1; type < 28; ++type) {
+        types.push_back(18);
+        for (uint8_t type = 0; type < 28; ++type) types.push_back(type);
+        for (uint8_t type : types) {
+            if (GetF(it->second + g_f[kHealth].at) <= 0) break;
             Code c;
-            ScriptCall(it->second, g_call[kDamage], c.Byte(static_cast<uint8_t>(type < 0 ? 18 : type)).Float(100000.0f).Float(1.0f).Object(0));
+            ScriptCall(it->second, g_call[kDamage], c.Byte(type).Float(100000.0f).Float(1.0f).Object(0));
             if (GetF(it->second + g_f[kHealth].at) <= 0 || Is(it->second, kGone)) break;
         }
         Say(GetF(it->second + g_f[kHealth].at) <= 0 || Is(it->second, kGone) ? "broken by your friend" : "broken by your friend, but not here", it->second);
@@ -253,6 +381,7 @@ bool ThingsDoorBetween(const float a[3], const float b[3])
 {
     const float dx = b[0] - a[0], dy = b[1] - a[1], length = dx * dx + dy * dy;
     if (length < 1) return false;
+    std::lock_guard<std::mutex> hold(g_lock);
     for (auto& p : g_things) {
         if (!p.second.door || !Still(p.first, p.second)) continue;
         if (Is(p.first, kMoving) || Is(p.first, kHeldOpen) || Is(p.first, kBroken)) continue;  // open
@@ -297,7 +426,9 @@ void ThingsPrepare(bool together, bool host)
         }
     }
     std::lock_guard<std::mutex> hold(g_lock);
-    if (!together) g_theirs.clear(), g_said.clear(), g_broken.clear(), g_moved.clear(), g_lit.clear();
+    if (!together) g_theirs.clear(), g_said.clear(), g_broken.clear(), g_moved.clear(), g_lit.clear(), g_hit.clear(), g_unlocked.clear(), g_unlock.clear();
+    if (!(all && together)) g_togetherSince = 0;
+    else if (!g_togetherSince) g_togetherSince = now;
     g_together = all && together;
     g_host = host;
     g_togetherAt = now;
@@ -316,6 +447,12 @@ void ThingsFrame()
     if (!g_together || now < next) return;
     next = now + 100;
     Loose(now);
+}
+
+bool ThingsSettled()
+{
+    std::lock_guard<std::mutex> hold(g_lock);
+    return g_together && Settled(GetTickCount64());
 }
 
 uint64_t ThingsIdOf(uint32_t object)
@@ -355,6 +492,17 @@ void ThingsTalk(const NoteSender& send)
 {
     std::lock_guard<std::mutex> hold(g_lock);
     if (!g_together) return;
+    const uint64_t now = GetTickCount64();
+    if (now - g_doorsAt > 4000) g_doorsAt = now, g_openNews = true;  // the last word may have been lost
+    if (now - g_allAt > 5000 && !g_all.empty() && Settled(now)) {
+        g_allAt = now;
+        std::vector<uint8_t> m(1, 'O');
+        for (size_t i = 0; i < 40 && i < g_all.size(); ++i) {
+            const Broken& b = g_all[g_allNext++ % g_all.size()];
+            m.insert(m.end(), reinterpret_cast<const uint8_t*>(&b), reinterpret_cast<const uint8_t*>(&b + 1));
+        }
+        send(m, false);
+    }
     if (g_openNews) {
         std::vector<uint8_t> m(1, 'D');
         for (uint64_t id : g_open) if (m.size() < 400) m.insert(m.end(), reinterpret_cast<uint8_t*>(&id), reinterpret_cast<uint8_t*>(&id) + 8);
@@ -369,10 +517,23 @@ void ThingsTalk(const NoteSender& send)
     }
     while (!g_lit.empty()) {
         std::vector<uint8_t> m(1, 'I');
-        size_t n = g_lit.size() < 50 ? g_lit.size() : 50;
+        size_t n = g_lit.size() < 40 ? g_lit.size() : 40;
         m.insert(m.end(), reinterpret_cast<uint8_t*>(g_lit.data()), reinterpret_cast<uint8_t*>(g_lit.data() + n));
         if (!send(m, true)) return;
         g_lit.erase(g_lit.begin(), g_lit.begin() + n);
+    }
+    while (!g_hit.empty()) {
+        std::vector<uint8_t> m(1, 'J');
+        const size_t n = g_hit.size() < 60 ? g_hit.size() : 60;
+        m.insert(m.end(), reinterpret_cast<uint8_t*>(g_hit.data()), reinterpret_cast<uint8_t*>(g_hit.data() + n));
+        if (!send(m, true)) return;
+        g_hit.erase(g_hit.begin(), g_hit.begin() + n);
+    }
+    if (!g_unlocked.empty()) {
+        std::vector<uint8_t> m(1, 'L');
+        m.insert(m.end(), reinterpret_cast<uint8_t*>(g_unlocked.data()), reinterpret_cast<uint8_t*>(g_unlocked.data() + g_unlocked.size()));
+        if (!send(m, true)) return;
+        g_unlocked.clear();
     }
     while (!g_moved.empty()) {
         std::vector<uint8_t> m(1, 'M');
@@ -385,10 +546,26 @@ void ThingsTalk(const NoteSender& send)
 
 bool ThingsHear(const std::vector<uint8_t>& note)
 {
-    if (note.empty() || (note[0] != 'D' && note[0] != 'X' && note[0] != 'M' && note[0] != 'I')) return false;
+    if (note.empty() || (note[0] != 'D' && note[0] != 'X' && note[0] != 'M' && note[0] != 'I' && note[0] != 'O' && note[0] != 'J' && note[0] != 'L')) return false;
     std::lock_guard<std::mutex> hold(g_lock);
     if (!g_together) return true;
     if (note[0] == 'D') g_theirs.clear();
+    if (note[0] == 'J') {
+        for (size_t at = 1; at + sizeof(Hit) <= note.size() && g_hurt.size() < 300; at += sizeof(Hit)) {
+            Hit h;
+            memcpy(&h, &note[at], sizeof h);
+            if (std::isfinite(h.health)) g_hurt.push_back(h);
+        }
+        return true;
+    }
+    if (note[0] == 'L') {
+        for (size_t at = 1; at + 8 <= note.size() && g_unlock.size() < 100; at += 8) {
+            uint64_t id;
+            memcpy(&id, &note[at], 8);
+            g_unlock[id] = GetTickCount64();
+        }
+        return true;
+    }
     if (note[0] == 'I') {
         for (size_t at = 1; at + sizeof(Lit) <= note.size() && g_light.size() < 500; at += sizeof(Lit)) {
             Lit l;
@@ -405,11 +582,26 @@ bool ThingsHear(const std::vector<uint8_t>& note)
         }
         return true;
     }
+    if (note[0] == 'O') {
+        for (size_t at = 1; at + sizeof(Broken) <= note.size() && g_theirAll.size() < 200 && Settled(GetTickCount64()); at += sizeof(Broken)) {
+            Broken b;
+            memcpy(&b, &note[at], sizeof b);
+            g_theirAll.push_back(b);
+        }
+        return true;
+    }
+    if (note[0] == 'X') {
+        for (size_t at = 1; at + sizeof(Broken) <= note.size() && g_break.size() < 500; at += sizeof(Broken)) {
+            Broken b;
+            memcpy(&b, &note[at], sizeof b);
+            g_break.push_back(b);
+        }
+        return true;
+    }
     for (size_t at = 1; at + 8 <= note.size(); at += 8) {
         uint64_t id;
         memcpy(&id, &note[at], 8);
-        if (note[0] == 'D') g_theirs.insert(id);
-        else if (g_break.size() < 500) g_break.push_back(id);
+        g_theirs.insert(id);
     }
     return true;
 }

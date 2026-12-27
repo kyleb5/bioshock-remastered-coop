@@ -38,6 +38,7 @@ class Session {
 public:
     explicit Session(Link& link) : link_(link) {}
     void Start(const std::string& password);
+    void SetPassword(const std::string& password) { password_ = password; }  // host: for whoever joins from now on
     // Call often. `local` is null when this player is not in a level.
     void Tick(uint64_t now, const PlayerState* local);
     void Stop();  // say goodbye and leave
@@ -46,7 +47,9 @@ public:
     const PlayerState& FriendState() const { return friend_; }
     const std::string& FriendName() const { return friendName_; }
     uint64_t Peer() const { return peer_; }
-    Fail Why() const { return fail_; }  // why joining or playing ended
+    Fail Why() const { return link_.attempt == attempt_ ? fail_ : Fail::None; }  // why joining or playing ended
+    // Host, once each time: someone with another version of the mod tried to join.
+    bool TakeMisfit(bool& theyAreOlder) { const bool is = misfit_; misfit_ = false; theyAreOlder = misfitOlder_; return is; }
     // Host: tells the friend what they are waiting for. Friend: reads it.
     void SetNotice(HostNotice n) { if (n != notice_) noticeAt_ = 0; notice_ = n; }  // a change goes out at once
     HostNotice Notice() const { return notice_; }
@@ -79,8 +82,10 @@ private:
     std::vector<uint8_t> world_, buffer_;
     std::deque<std::vector<uint8_t>> notes_;
     Fail fail_ = Fail::None;
+    uint32_t attempt_ = 0;     // the try to join that fail_ is about
     HostNotice notice_ = HostNotice::None;
     uint64_t noticeAt_ = 0;
+    bool misfit_ = false, misfitOlder_ = false;
     bool inside_ = false, friendInside_ = false;
     uint64_t seenAt_ = 0, worldSum_ = 0;
     uint32_t worldId_ = 0, worldNext_ = 0, worldAcked_ = 0;  // in pieces

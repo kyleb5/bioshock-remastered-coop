@@ -68,6 +68,7 @@ public:
     bool InviteOne(uint64_t user);             // straight to that friend, without Steam's popup
     bool Init(const SteamApi& api);
     void Host(const std::string& tag);
+    void Retag(const std::string& tag);  // the host's new password; the lobby and its invites stay
     void Join(const std::string& tag);
     void JoinLobby(uint64_t lobby);  // from an invite
     // Opens Steam's own friend list. Waits for the lobby, and for Steam's overlay

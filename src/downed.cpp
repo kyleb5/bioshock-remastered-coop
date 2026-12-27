@@ -40,12 +40,12 @@ std::vector<uint32_t> g_keys;  // the actions someone lying on the floor cannot 
 
 // The game's names for what is used below, and where it keeps things.
 enum { kLowerHands, kRaiseHands, kCan, kLowering, kStateOf, kNoHands, kCease, kDrop, kContainer, kShut,
-       kEffectOn, kEffectOff, kByScript, kKnockedOut, kKnockedOutFx, kIsDown, kHide, kShow, kWords };
+       kEffectOn, kEffectOff, kByScript, kKnockedOut, kKnockedOutFx, kIsDown, kHide, kShow, kPhotoSeen, kWords };
 const char* const kWordText[kWords] = {
     "StartScriptedHandAnimationSequence", "StopScriptedHandAnimationSequence", "CanExecuteAction", "PlayScriptedHandAnimation",
     "GetStateName", "HandsOffscreen", "CeaseFiring", "DropObject", "GetCurrentContainer", "CloseContainer",
     "TriggerEffectEvent", "UnTriggerEffectEvent", "ScriptTrigger", "KnockedOutWakeUp", "KnockedOutWakeUpFX",
-    "PlayingScriptedHandAnimation", "Hide", "Show"};
+    "PlayingScriptedHandAnimation", "Hide", "Show", "FinishedPhotoDisplay"};
 int g_word[kWords];
 enum { kHandsAt, kScriptedAt, kLevelAt, kGlowsAt, kClockAt, kHeightAt, kPlaces };
 Field g_place[kPlaces] = {{"ShockPawn", "Hands", 0}, {"Hands", "CurrentlyExecutingScriptedHandAnimationSequence", 0},
@@ -288,6 +288,19 @@ void DownedPrepare(bool present, const float at[3], const int turn[3], uint8_t l
     if (at) memcpy(g_kinAt, at, sizeof g_kinAt), memcpy(g_kinTurn, turn, sizeof g_kinTurn);
 }
 
+std::atomic<uint8_t> g_holding{0};  // the weapon in hand
+void DownedHolding(uint8_t weapon) { g_holding = weapon; }
+
+// This part is switched off for good: nobody may be left lying there, or watching.
+void DownedOff()
+{
+    g_life = 0;
+    g_guard = false;
+    CameraBorrow(nullptr, nullptr);
+    DownedGetUp();
+    g_life = 0;
+}
+
 // A scene needs the player on their feet.
 void DownedGetUp()
 {
@@ -361,7 +374,7 @@ void DownedFrame(float seconds, bool inSight)
         g_unseen = g_hazy = false;
     }
     g_guard = present && g_healthOn;
-    bool may = here && present && !stopped && LifeDown(kinLife) && g_book.state == LifeBook::Up && !me.paused && inSight;
+    bool may = here && present && !stopped && LifeDown(kinLife) && g_book.state == LifeBook::Up && !PauseWanted() && inSight;
     if (may) {
         Camera eye = {};
         may = CameraNow(eye) && WithinReach(me.location, eye.rotation[1], eye.rotation[0], kin);
@@ -391,6 +404,9 @@ void DownedFrame(float seconds, bool inSight)
             if (more > 0) ScriptCall(player, g_calls[3], Code().Float(more).Bool(false));
         }
         if (g_shelter.Frame(present && !stopped && PauseWanted(), Number(player, kHealth), GetTickCount64())) Log("down: a screen is open, nothing hurts meanwhile");
+        // It does nothing with any other screen open.
+        static PhotoLook photo;
+        if (photo.Enough(present && !stopped && g_holding == kCamera && PauseWanted(), GetTickCount64()) && g_word[kPhotoSeen] > 0) Call(player, g_word[kPhotoSeen]);
         CameraBorrow(nullptr, nullptr);
         Lie(player, me, seconds);
         return;

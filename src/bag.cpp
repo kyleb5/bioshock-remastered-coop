@@ -3,6 +3,7 @@
 #include "shared.h"
 #include "dumper.h"
 #include "script.h"
+#include "world.h"
 
 #include <atomic>
 #include <cmath>
@@ -78,6 +79,7 @@ uint32_t g_statClass = 0, g_pistol = 0;  // classes
 
 std::wstring g_folder;         // the mod's own thread from here on
 Bag g_kept;
+Absent g_missing;  // things, guns and plasmids this level does not know
 std::vector<std::string> g_absent;  // bonuses this level cannot give; they stay in the file for the next one
 std::string g_written;
 bool g_arrived = false, g_newGame = false, g_sameTrip = false;
@@ -164,9 +166,9 @@ bool Store(uint64_t host, const std::string& map, const std::string& text)
     HANDLE f = CreateFileW(beside.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
     if (f == INVALID_HANDLE_VALUE) return false;
     DWORD wrote = 0;
-    bool ok = WriteFile(f, text.data(), static_cast<DWORD>(text.size()), &wrote, nullptr) && wrote == text.size();
+    bool ok = WriteFile(f, text.data(), static_cast<DWORD>(text.size()), &wrote, nullptr) && wrote == text.size() && FlushFileBuffers(f);
     CloseHandle(f);
-    return ok && MoveFileExW(beside.c_str(), to.c_str(), MOVEFILE_REPLACE_EXISTING);
+    return ok && MoveFileExW(beside.c_str(), to.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
 }
 
 struct List { uint32_t at; int count, room; };
@@ -385,6 +387,16 @@ bool Hand(uint32_t player, const Orders& o)
     for (int t = 0; t < kTracks; ++t)
         for (int n = SlotsNow(player, t); TrackOf(player, t) && n < o.want.SlotsOf(t) && n < kTrackSlots; ++n)
             ScriptCall(player, g_calls[cUnlock], Code().Byte(static_cast<uint8_t>(t + 1)));
+    // More slots than their own were bought by the host. Only empty ones go.
+    for (int t = 0; o.want.progress && t < kTracks; ++t) {
+        const uint32_t track = TrackOf(player, t);
+        const int own = o.want.SlotsOf(t);
+        if (!track || own < 1 || (t == kTracks - 1 && o.want.combatSlots < 0)) continue;
+        int in[kTrackSlots], now = SlotsNow(player, t);
+        EquippedNow(player, t, in);
+        while (now > own && !in[now - 1]) --now;
+        if (now < SlotsNow(player, t)) At<int>(track, g_f[kUnlocked].at) = now, Log("bag: %d slots of kind %d, as they were", now, t);
+    }
     bool complete = true;
     if (o.want.progress) {
         bool equipped = Equip(player, o, true);
@@ -400,6 +412,12 @@ bool Hand(uint32_t player, const Orders& o)
     if (o.want.maxHealth > mostHealth && o.want.maxHealth < 5000)
         At<float>(player, g_f[kBonusHealth].at) += o.want.maxHealth - mostHealth, mostHealth = o.want.maxHealth;
     if (o.want.maxEve > mostEve && o.want.maxEve < 5000) At<float>(player, g_f[kBonusEve].at) += o.want.maxEve - mostEve, mostEve = o.want.maxEve;
+    if (o.want.progress) {
+        const float life = TooMuch(mostHealth, o.want.maxHealth, At<float>(player, g_f[kBonusHealth].at)), eves = TooMuch(mostEve, o.want.maxEve, At<float>(player, g_f[kBonusEve].at));
+        if (life > 0) At<float>(player, g_f[kBonusHealth].at) -= life, mostHealth -= life;
+        if (eves > 0) At<float>(player, g_f[kBonusEve].at) -= eves, mostEve -= eves;
+        if (life > 0 || eves > 0) Log("bag: %.0f health and %.0f EVE the host bought are not yours", life, eves);
+    }
     float health = (std::max)(o.want.health, mostHealth * 0.25f) - At<float>(player, kHealth);
     if (health > 1) ScriptCall(player, g_calls[cAddHealth], Code().Float(health).Bool(false));
     else if (health < -1) ScriptCall(player, g_calls[cRemoveHealth], Code().Float(-health));
@@ -481,14 +499,17 @@ const char* BagPrepare(uint64_t now, bool inside, uint64_t host, const char* lev
     static uint64_t next = 0;
     static uint32_t looked = 0;
     static bool ready = false;
+    static int reads = 0, readsSeen = 0;
     uint32_t player = PlayerObject();
     if (!inside || !player || !host || g_folder.empty()) return nullptr;
-    if (player != looked) {
+    if (player != looked || readsSeen != WorldJoinReads()) {
         looked = player;
+        readsSeen = WorldJoinReads();
         next = now + 1500;  // the level settles first
         if (!g_f[kStacks].at) FindFields(g_f, kFields);
         int calls[kCalls];
         FindNameNumbers(kCallNames, kCalls, calls);
+        WorldGuardPlus();
         ready = true;
         for (const Field& f : g_f) ready &= f.at != 0;
         for (int c : calls) ready &= c >= 0;
@@ -512,7 +533,7 @@ const char* BagPrepare(uint64_t now, bool inside, uint64_t host, const char* lev
             return nullptr;
         }
         g_seen = false;
-        next = now + 4000;
+        next = now + 2000;
         bag = g_now;
         char path[128];
         for (uint32_t c : g_weapons) if (PathText(c, path, sizeof path), !bag.Has(path)) bag.weapons.push_back(path);
@@ -533,7 +554,15 @@ const char* BagPrepare(uint64_t now, bool inside, uint64_t host, const char* lev
         if (g_inHand) PathText(g_inHand, path, sizeof path), bag.inHand = path;
     }
     bag.map.assign(level, strcspn(level, "."));
+    // A host's level was read and nobody has said so yet: what is carried now is the
+    // host's, and must not be written down as this player's.
+    if (!g_arrived && reads != WorldJoinReads()) {
+        static int said = 0;
+        if (said != WorldJoinReads()) said = WorldJoinReads(), Log("bag: a level of the host's, not unpacked yet; nothing is written down");
+        return nullptr;
+    }
     if (g_arrived) {
+        reads = WorldJoinReads();
         g_arrived = false;
         Bag kept;
         // Straight from another level of the same game: what was carried a moment ago, also
@@ -542,6 +571,7 @@ const char* BagPrepare(uint64_t now, bool inside, uint64_t host, const char* lev
         g_kept = Bag();
         const std::vector<std::string> hosts = bag.weapons;  // the world is the host's, and so far this is, too
         g_absent.clear();
+        g_missing = Absent();
         g_written.clear();
         if (g_newGame) MarkNewGame(host);
         const bool trip = !live.map.empty();
@@ -557,11 +587,18 @@ const char* BagPrepare(uint64_t now, bool inside, uint64_t host, const char* lev
             o.want = kept;
             g_kept = kept;
             g_kept.hostWeapons = hosts;
-            for (auto& w : kept.weapons)
-                if (!bag.Has(w) && w.size() < 100) o.weapons.push_back(w);
+            for (auto& w : kept.weapons) {
+                if (bag.Has(w) || w.size() >= 100) continue;
+                o.weapons.push_back(w);
+                if (!FindObject("Class", w.c_str())) g_missing.weapons.push_back(w);
+            }
             for (auto& c : BagChanges(kept, bag)) {
                 if (uint32_t cls = FindObject("Class", c.item.c_str())) o.things.push_back({cls, c.by});
-                else Log("bag: %s does not exist in this level", c.item.c_str());
+                else {
+                    auto had = kept.items.find(c.item);
+                    if (had != kept.items.end() && had->second > 0) g_missing.items[c.item] = had->second;
+                    Log("bag: %s does not exist in this level; kept for the next one", c.item.c_str());
+                }
             }
             for (auto& p : kept.plasmids) {
                 if (std::find(bag.plasmids.begin(), bag.plasmids.end(), p) != bag.plasmids.end()) continue;
@@ -569,6 +606,7 @@ const char* BagPrepare(uint64_t now, bool inside, uint64_t host, const char* lev
                 int number = -1;
                 FindNameNumbers(&name, 1, &number);
                 if (number > 0) o.plasmids.push_back(number);
+                else g_missing.plasmids.push_back(p);
             }
             if (kept.progress) OrderProgress(kept, bag, o);
             Log("bag: giving back what was carried last time: %u changes, $%d, health %.0f, EVE %.0f", static_cast<unsigned>(o.weapons.size() + o.things.size() + o.plasmids.size()),
@@ -586,6 +624,7 @@ const char* BagPrepare(uint64_t now, bool inside, uint64_t host, const char* lev
     }
     LootEmptied(bag.emptied);
     Remember(g_kept, bag);
+    CarryOn(g_missing, bag);
     bag.bonuses.insert(g_absent.begin(), g_absent.end());
     g_kept = bag;
     std::string text = WriteBag(bag);

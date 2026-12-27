@@ -36,3 +36,16 @@ void Run(ScriptExec fn, uint32_t object, Code& code, void* result);
 bool ScriptLoad(uint8_t* base);
 bool ScriptHas(uint32_t object, int name);
 bool ScriptCall(uint32_t object, int name, const Code& args, void* result = nullptr);
+// The call going on, for the log when one goes wrong; 0 when there is none.
+extern uint32_t g_callingOn;
+extern int g_calling;
+
+// Sets something for as long as it lives, also when a fault ends it early.
+template <class T> struct Meanwhile {
+    T& what;
+    T before;
+    Meanwhile(T& w, T now) : what(w), before(w) { w = now; }
+    ~Meanwhile() { what = before; }
+    Meanwhile(const Meanwhile&) = delete;
+    Meanwhile& operator=(const Meanwhile&) = delete;
+};

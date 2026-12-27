@@ -800,6 +800,12 @@ uint32_t PlayerController() { return g_track.lastController; }
 int NameNumber(uint32_t object) { return object ? static_cast<int>(Read32(object + g_track.objects.name)) : 0; }
 int NameSuffix(uint32_t object) { return object ? static_cast<int>(Read32(object + g_track.objects.name + 4)) : 0; }
 
+int NameCount()
+{
+    const uint32_t n = g_track.ready && g_track.names.header ? Read32(g_track.names.header + 4) : 0;
+    return n < 0x100000 ? static_cast<int>(n) : 0;
+}
+
 bool NameText(int number, char* out, int size)
 {
     std::string s = number >= 0 ? g_track.names.Get(static_cast<uint32_t>(number)) : std::string();

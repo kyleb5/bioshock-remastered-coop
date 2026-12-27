@@ -69,4 +69,5 @@ uint32_t PlayerController();
 int NameNumber(uint32_t object);     // which name, and
 int NameSuffix(uint32_t object);     // the number after it
 bool NameText(int number, char* out, int size);
+int NameCount();                     // how many the game has now
 void PathText(uint32_t object, char* out, int size);

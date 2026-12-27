@@ -40,6 +40,8 @@ void WorldVisiting(bool on);  // playing in a friend's game right now: only they
 bool WorldMayLoad(const wchar_t* name);
 bool WorldHostLoaded();  // once: the player loaded a save of their own
 bool WorldIsHosts();
+void WorldGuardPlus();                   // game loaded: a host's ending is not written as this player's New Game Plus
+int WorldJoinReads();                    // how often the game has read a level of a host's
 // Pausing together: the level stops only when both players have paused. A menu
 // still opens and works; only the level's own "am I paused?" gets another answer.
 bool PauseHook(uint8_t* base);

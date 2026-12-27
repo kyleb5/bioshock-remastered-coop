@@ -364,7 +364,7 @@ void MoveSparks(const GhostEngine& e, float seconds, uint64_t now)
 
 // Bullets in the air. The game's own tracer effects show nothing when spawned
 // on their own, so the overlay draws these.
-struct Shot { float from[3], way[3]; LONGLONG at; };
+struct Shot { float from[3], way[3]; LONGLONG at; float reach; };
 Shot g_shots[8];
 int g_nextShot = 0;
 Shot g_bolt;  // the last plasmid
@@ -450,8 +450,13 @@ void Cast(const GhostEngine& e, const Request& r)
     s.from[0] += s.way[0] * 55 + std::sin(yaw) * 10;
     s.from[1] += s.way[1] * 55 - std::cos(yaw) * 10;
     s.from[2] += s.way[2] * 55 + 4;
-    s.at = r.at.plasmid == 1 ? Ticks() : 0;  // only one of them is lightning
+    s.at = 0;
     memcpy(from, s.from, sizeof from), memcpy(way, s.way, sizeof way);
+    }
+    if (r.at.plasmid == 1) {  // only one of them is lightning; it goes as far as the way is open
+        const float reach = (std::max)(60.0f, Reach(g_body, r.trace, from, way, 3000));
+        std::lock_guard<std::mutex> hold(g_shotLock);
+        g_bolt.reach = reach, g_bolt.at = Ticks();
     }
     const int aim[3] = {r.at.rotation[0], r.at.rotation[1], 0};
     Launch(e, r.cast[0], r.player, from, aim, 0, 900);
@@ -924,7 +929,7 @@ int GhostShots(Streak* out, int most)
     int n = 0;
     for (const Shot& s : g_shots)
         if (s.at && n < most && StreakAt(s.from, s.way, static_cast<float>(Ticks() - s.at) / rate, out[n])) ++n;
-    if (g_bolt.at) n += BoltAt(g_bolt.from, g_bolt.way, static_cast<float>(Ticks() - g_bolt.at) / rate, out + n, most - n);
+    if (g_bolt.at) n += BoltAt(g_bolt.from, g_bolt.way, static_cast<float>(Ticks() - g_bolt.at) / rate, out + n, most - n, g_bolt.reach);
     return n;
 }
 

@@ -71,7 +71,14 @@ bool WorldBackUp()
     std::wstring to = g_backup + stamp;
     WIN32_FIND_DATAW d;
     HANDLE find = FindFirstFileW((g_folder + L"\\*.bsb").c_str(), &d);
-    if (find == INVALID_HANDLE_VALUE) return g_backedUp = GetLastError() == ERROR_FILE_NOT_FOUND;  // no saves yet
+    if (find == INVALID_HANDLE_VALUE) {  // no saves yet, or never played: then the game has not made the folder either
+        const DWORD why = GetLastError();
+        if (why == ERROR_PATH_NOT_FOUND) {
+            const int made = SHCreateDirectoryExW(nullptr, g_folder.c_str(), nullptr);
+            return g_backedUp = made == ERROR_SUCCESS || made == ERROR_ALREADY_EXISTS;
+        }
+        return g_backedUp = why == ERROR_FILE_NOT_FOUND;
+    }
     CreateDirectoryW(g_backup.c_str(), nullptr);
     CreateDirectoryW(to.c_str(), nullptr);
     bool ok = true;
@@ -241,6 +248,41 @@ void WorldTestMode(const wchar_t* name) { g_testName = name; g_testing = true; }
 void WorldTestLoad() { g_testLoad = true; }
 bool WorldMenuReady() { return g_atMenu; }
 bool WorldIsHosts() { return g_hosts; }
+std::atomic<int> g_joinReads{0};
+int WorldJoinReads() { return g_joinReads; }
+
+// The game writes a player's New Game Plus when a playthrough ends. In a host's world
+// that is the host's to have: this player's own stays as it is.
+using NativeFn = void(__thiscall*)(void* self, void* frame, void* result);
+NativeFn g_plusOn = nullptr;
+void __fastcall MyPlus(void* self, void*, void* frame, void* result)
+{
+    if (!g_hosts) return g_plusOn(self, frame, result);
+    ++static_cast<uint8_t**>(frame)[3];  // past the end of a call without parameters
+    Log("world: New Game Plus is the host's, yours is left as it was");
+}
+void WorldGuardPlus()
+{
+    static uint32_t guarded = 0;
+    const uint32_t plus = FindObject("Function", "ShockGame.ShockPlayer.SaveGamePlusData");
+    const uint32_t script = FindObject("Function", "ShockGame.ShockPlayer.OnPickedUpInventoryItem");
+    if (!plus || !script) return Log("world: New Game Plus is not where expected");
+    // Where a function keeps its code: every one written in script has the same there.
+    const uint32_t run = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr))) + 0x725930;
+    for (uint32_t at = 0x40; at < 0x120; at += 4) {
+        uint32_t code = 0, own = 0;
+        if (!Peek(&code, script + at, 4) || code != run || !Peek(&own, plus + at, 4)) continue;
+        if (own == static_cast<uint32_t>(reinterpret_cast<uintptr_t>(&MyPlus))) return;
+        MEMORY_BASIC_INFORMATION m = {};
+        if (!VirtualQuery(reinterpret_cast<void*>(static_cast<uintptr_t>(own)), &m, sizeof m) || !(m.Protect & (PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY))) break;
+        g_plusOn = reinterpret_cast<NativeFn>(static_cast<uintptr_t>(own));
+        *reinterpret_cast<uint32_t*>(static_cast<uintptr_t>(plus + at)) = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(&MyPlus));
+        if (!guarded) Log("world: New Game Plus is guarded");
+        guarded = plus;
+        return;
+    }
+    Log("world: New Game Plus could not be guarded");
+}
 bool WorldHostLoaded() { return g_loadedOwn.exchange(false); }
 const char* WorldNews() { return g_news.exchange(nullptr); }
 
@@ -298,6 +340,7 @@ void WorldAfterLoad(const wchar_t* name)
     Remove(kJoin);
     bool gone = GetFileAttributesW(File(kJoin).c_str()) == INVALID_FILE_ATTRIBUTES;
     Log("world: the game has read the level%s", gone ? "" : ", but its file could not be removed yet");
+    ++g_joinReads;
     if (g_load == LoadStep::Reading) g_load = LoadStep::Read;
 }
 

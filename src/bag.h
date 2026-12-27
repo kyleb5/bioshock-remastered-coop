@@ -148,6 +148,22 @@ inline void Remember(const Bag& before, Bag& now)
             if (!now.Has(u.substr(0, u.find(' ')))) now.upgrades.insert(u);
 }
 
+// What this level does not know and so cannot give back: kept for the next one.
+struct Absent { std::map<std::string, int> items; std::vector<std::string> weapons, plasmids; };
+inline void CarryOn(const Absent& a, Bag& now)
+{
+    for (auto& i : a.items) if (now.items[i.first] == 0) now.items[i.first] = i.second;
+    for (auto& w : a.weapons) if (!now.Has(w)) now.weapons.push_back(w);
+    for (auto& p : a.plasmids) if (std::find(now.plasmids.begin(), now.plasmids.end(), p) == now.plasmids.end()) now.plasmids.push_back(p);
+}
+
+// How much of what a host bought to take off again: never more than was bought.
+inline float TooMuch(float most, float kept, float bought)
+{
+    if (!(kept > 0) || !(most > kept + 0.5f) || !(bought > 0)) return 0;
+    return (std::min)(most - kept, bought);
+}
+
 // The game keeps what research and weapon upgrades do as bonuses on the player,
 // each named after the event that gave it. Those of tonics and scenes are not
 // ours to touch; the Big Daddy suit is one of the latter and comes with the
