@@ -40,18 +40,20 @@ std::vector<uint32_t> g_keys;  // the actions someone lying on the floor cannot 
 
 // The game's names for what is used below, and where it keeps things.
 enum { kLowerHands, kRaiseHands, kCan, kLowering, kStateOf, kNoHands, kCease, kDrop, kContainer, kShut,
-       kEffectOn, kEffectOff, kByScript, kKnockedOut, kKnockedOutFx, kIsDown, kHide, kShow, kPhotoSeen, kWords };
+       kEffectOn, kEffectOff, kByScript, kKnockedOut, kKnockedOutFx, kIsDown, kHide, kShow, kPhotoSeen, kDriver, kHintsOf, kClearHint, kNone, kWords };
 const char* const kWordText[kWords] = {
     "StartScriptedHandAnimationSequence", "StopScriptedHandAnimationSequence", "CanExecuteAction", "PlayScriptedHandAnimation",
     "GetStateName", "HandsOffscreen", "CeaseFiring", "DropObject", "GetCurrentContainer", "CloseContainer",
     "TriggerEffectEvent", "UnTriggerEffectEvent", "ScriptTrigger", "KnockedOutWakeUp", "KnockedOutWakeUpFX",
-    "PlayingScriptedHandAnimation", "Hide", "Show", "FinishedPhotoDisplay"};
+    "PlayingScriptedHandAnimation", "Hide", "Show", "FinishedPhotoDisplay",
+    "GetGameDriver", "GetTrainingMessageManager", "ClearTrainingMessage", "None"};
 int g_word[kWords];
-enum { kHandsAt, kScriptedAt, kLevelAt, kGlowsAt, kClockAt, kHeightAt, kPlaces };
+enum { kHandsAt, kScriptedAt, kLevelAt, kGlowsAt, kClockAt, kHeightAt, kNoHintsAt, kPlaces };
 Field g_place[kPlaces] = {{"ShockPawn", "Hands", 0}, {"Hands", "CurrentlyExecutingScriptedHandAnimationSequence", 0},
                           {"Actor", "Level", 0}, {"LevelInfo", "GlowModifiers", 0}, {"LevelInfo", "TimeSeconds", 0},
-                          {"Actor", "CollisionHeight", 0}};
-uint32_t g_scriptedBit = 0;
+                          {"Actor", "CollisionHeight", 0}, {"ShockPlayerController", "SuppressTrainingMessages", 0}};
+uint32_t g_scriptedBit = 0, g_noHintsBit = 0;
+uint32_t g_quiet = 0;          // the controller, while this file keeps the game's hints away
 
 FloorView g_view;
 uint32_t g_lowered = 0;        // the hands, while this file has them put away
@@ -117,7 +119,7 @@ uint32_t Ask(uint32_t object, int name, const Code& c = Code())
 }
 
 // The hands go down the way they do for the game's own scenes: the game then
-// also refuses to shoot, swing, reload or use a plasmid, and first aid still works.
+// also refuses to shoot, swing, reload or use a plasmid.
 void Hands(uint32_t player, bool away)
 {
     if (!g_place[kHandsAt].at || !g_place[kScriptedAt].at || !g_scriptedBit) return;
@@ -187,6 +189,33 @@ void Haze(uint32_t player, float thick)
     glow->start = Number(level, g_place[kClockAt].at) - 0.002f - (1 - (thick < 1 ? thick : 1)) * glow->out;
 }
 
+}  // namespace
+
+// Someone on the floor is not told to use first aid, or anything else. The switch is the
+// game's own and would be kept in a save, so it is lifted while one is written.
+void DownedHints(bool quiet)
+{
+    if (!quiet && !g_quiet) return;
+    const uint32_t controller = PlayerController();
+    if (!controller || !g_place[kNoHintsAt].at || !g_noHintsBit) return;
+    uint32_t& bits = *reinterpret_cast<uint32_t*>(static_cast<uintptr_t>(controller + g_place[kNoHintsAt].at));
+    if (g_quiet && g_quiet != controller) g_quiet = 0;  // another level
+    if (!quiet) {
+        if (g_quiet) bits &= ~g_noHintsBit;
+        g_quiet = 0;
+        return;
+    }
+    if (bits & g_noHintsBit) return;  // so already, by this file or by a scene
+    bits |= g_noHintsBit;
+    g_quiet = controller;
+    uint32_t level = g_place[kLevelAt].at ? Read(PlayerObject() + g_place[kLevelAt].at) : 0;
+    uint32_t hints = level ? Ask(level, g_word[kDriver]) : 0;
+    if (hints) hints = Ask(hints, g_word[kHintsOf]);
+    if (hints) ScriptCall(hints, g_word[kClearHint], Code().Name(g_word[kNone]));  // the one on screen, and those waiting
+}
+
+namespace {
+
 // Brings the player's own view, hands and haze in line with how they are.
 void Lie(uint32_t player, const PlayerState& me, float seconds)
 {
@@ -196,18 +225,20 @@ void Lie(uint32_t player, const PlayerState& me, float seconds)
     constexpr int kBack = 1500, kTilt = 4400;   // 8 and 24 degrees
     CameraLie(g_view.low, me.location[2] - half + kEyes, kBack, kTilt);
     Hands(player, g_book.state != LifeBook::Up);
+    DownedHints(g_book.state != LifeBook::Up);
     Haze(player, g_view.haze);
 }
 
 // Everything a downed player's keys must not do: attack, change or reload what
-// is in the hands, or use things. First aid is not here.
+// is in the hands, use things, or use first aid: getting them up is for the friend.
 std::vector<uint32_t> FindKeys()
 {
     static const char* const kKeys[] = {
         "LeftMousePressed", "RightMousePressed", "BeginFiring", "UseActiveAbility", "Reload", "HandleReloadAndBioAmmo", "InjectBioAmmo",
         "NumKeyPressed", "FKeyPressed", "MouseWheelUpPressed", "MouseWheelDownPressed", "OpenWeaponMenu", "OpenAbilityMenu",
         "ActivatePausePCSelector", "ZoomCycle", "TakePhoto", "QuickEquipUp", "QuickEquipDown", "QuickEquipLeft", "QuickEquipRight",
-        "Hack", "Use", "SwitchHandModes", "SwitchToPlasmids", "SwitchToWeapons", "Function"};
+        "Hack", "Use", "SwitchHandModes", "SwitchToPlasmids", "SwitchToWeapons",
+        "UseHypoOfType", "UseActiveHypo", "UseHypoByClassName", "Function"};
     constexpr int kCount = sizeof kKeys / sizeof kKeys[0];
     int names[kCount];
     FindNameNumbers(kKeys, kCount, names);
@@ -222,7 +253,7 @@ std::vector<uint32_t> FindKeys()
             PathText(o, path, sizeof path);
             std::string at = path, of = kKeys[k];
             if (at.size() > of.size() && (at.compare(0, at.size() - of.size(), "ShockGame.ShockPlayerController.") == 0 ||
-                                          (at.compare(0, at.size() - of.size(), "ShockGame.ShockPlayer.") == 0 && of.compare(0, 6, "Switch") == 0)))
+                                          (at.compare(0, at.size() - of.size(), "ShockGame.ShockPlayer.") == 0 && (of.compare(0, 6, "Switch") == 0 || of == "UseHypoByClassName"))))
                 found.push_back(o);
         }
     }
@@ -246,7 +277,7 @@ void DownedPrepare(bool present, const float at[3], const int turn[3], uint8_t l
     uint32_t player = PlayerObject();
     static uint32_t looked = 0;
     static int calls[4];
-    static uint32_t move = 0, jump = 0, use = 0, stop = 0, bit = 0;
+    static uint32_t move = 0, jump = 0, use = 0, stop = 0, bit = 0, hints = 0;
     static std::vector<uint32_t> keys;
     static int word[kWords];
     static Field place[kPlaces];
@@ -259,6 +290,9 @@ void DownedPrepare(bool present, const float at[3], const int turn[3], uint8_t l
         if (!flag || !Peek(&jump, flag + 0x9C, 4)) jump = 0;
         flag = FindObject("BoolProperty", "ShockGame.Hands.CurrentlyExecutingScriptedHandAnimationSequence");
         if (!flag || !Peek(&bit, flag + 0x9C, 4)) bit = 0;
+        flag = FindObject("BoolProperty", "ShockGame.ShockPlayerController.SuppressTrainingMessages");
+        if (!flag || !Peek(&hints, flag + 0x9C, 4)) hints = 0;
+        if (!hints) Log("down: the switch for the game's hints was not found");
         FindNameNumbers(kWordText, kWords, word);
         memcpy(place, g_place, sizeof place);
         FindFields(place, kPlaces);
@@ -278,6 +312,7 @@ void DownedPrepare(bool present, const float at[3], const int turn[3], uint8_t l
     g_useStopped = stop;
     g_jumpBit = jump;
     g_scriptedBit = bit;
+    g_noHintsBit = hints;
     memcpy(g_word, word, sizeof g_word);
     if (place[0].at) memcpy(g_place, place, sizeof g_place);
     if (g_keys != keys) g_keys = keys;
@@ -310,6 +345,7 @@ void DownedGetUp()
     if (player != g_forPlayer) return;
     Call(player, g_calls[1]);
     Hands(player, false);  // the scene may want them
+    DownedHints(false);
     Heal(player);
     Log("down: up for a scene");
 }
@@ -411,15 +447,14 @@ void DownedFrame(float seconds, bool inSight)
         Lie(player, me, seconds);
         return;
     }
-    bool kit = g_book.state == LifeBook::Down && Number(player, kHealth) > 15;  // used a first aid kit
-    LifeBook::Event e = kit ? g_book.Rise(LifeBook::HelpedUp) : g_book.Step(stopped ? 0 : seconds, present, kinLife, kinLife == kLifeHelping);
+    LifeBook::Event e = g_book.Step(stopped ? 0 : seconds, present, kinLife, kinLife == kLifeHelping);
     if (e == LifeBook::StartsWatching) {
         g_eyeSet = false;
         Log("down: nobody came; watching the friend");
     } else if (e != LifeBook::None) {
         static const char* const kHow[] = {"", "", "", "helped up", "back beside the friend", "both were down, both get up", "alone now, up"};
-        Log("down: %s", kit ? "used a first aid kit, up" : kHow[e]);
-        if (!kit) Heal(player);
+        Log("down: %s", kHow[e]);
+        Heal(player);
         if (e == LifeBook::BesideFriend) {
             Code c;
             ScriptCall(player, g_calls[2], c.Vector(kin).Bool(true));

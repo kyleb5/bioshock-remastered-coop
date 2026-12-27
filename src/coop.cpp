@@ -883,7 +883,6 @@ void EnterWorld(uint64_t now, bool inLevel)
     bool with = g_join.phase == JoinFlow::Joined && g_session.Connected();
     WorldVisiting(with && WorldIsHosts());
     MenuSetGuest(with && WorldIsHosts());
-    MenuSetMate(g_session.Connected());
     if (with && !g_following && !arrived && g_session.Notice() == HostNotice::LoadingSave) {
         g_following = now;
         Log("world: the host is loading a save; going along");
@@ -1019,17 +1018,24 @@ static void BeforeSave()
     FoesBeforeSave();
     FlightBeforeSave();
     PropsBeforeSave();
+    DownedHints(false);
 }
 
-void CoopInit()
+bool CoopInit()
 {
-    OverlaySetTagSource(TagNow);
-    g_testBody = GetPrivateProfileIntW(L"test", L"body", 0, g_ini) != 0;
-    WorldBeforeSave(BeforeSave);
-    GhostAfterFrame(AfterFrame);
-    if (!GhostHookTick(reinterpret_cast<uint8_t*>(GetModuleHandleW(nullptr))))
-        Log("body: the game's frame step is not where expected; no body this run");
-    if (!Ready()) return;
+    static bool looked = false, done = false;
+    if (done) return true;
+    if (!looked) {
+        looked = true;
+        OverlaySetTagSource(TagNow);
+        g_testBody = GetPrivateProfileIntW(L"test", L"body", 0, g_ini) != 0;
+        WorldBeforeSave(BeforeSave);
+        GhostAfterFrame(AfterFrame);
+        if (!GhostHookTick(reinterpret_cast<uint8_t*>(GetModuleHandleW(nullptr))))
+            Log("body: the game's frame step is not where expected; no body this run");
+    }
+    if (!Ready()) return false;  // a slow PC may not have Steam going yet
+    done = true;
     if (g_local) {
         Log("co-op: local test, as the %s", g_localRole.c_str());
         g_session.Start("local");
@@ -1037,7 +1043,7 @@ void CoopInit()
         GetEnvironmentVariableW(L"BSCOOP_LOAD", start, 128);
         g_testLobby = wcscmp(start, L"lobby") == 0;  // stays at the menu
         WorldTestMode(start);
-        return;
+        return true;
     }
     g_session.Start(Password());
     // Steam starts a closed game with this when an invite is accepted.
@@ -1045,6 +1051,7 @@ void CoopInit()
         uint64_t lobby = _wcstoui64(arg + 15, nullptr, 10);
         if (lobby) g_link.JoinLobby(lobby);
     }
+    return true;
 }
 
 void CoopCommand(const char* what)
@@ -1108,7 +1115,7 @@ void CoopCommand(const char* what)
         g_join.phase = JoinFlow::Idle;
         return;
     }
-    if (!Ready()) {
+    if (!CoopInit()) {
         if (strcmp(what, "leave") != 0) {
             g_join.End(GetTickCount64(), Fail::Steam, 0);
             ShowJoin();
@@ -1124,6 +1131,11 @@ void CoopCommand(const char* what)
         g_lobbyOpen = OverlayStyled();
         if (!g_lobbyOpen) MenuGo(g_lobbySaved ? "continue" : "new");  // it could not be shown
         if (!g_local && g_link.Active() && g_link.IsHost()) return;    // back in the one that is open
+    }
+    // The entry does what it says, also when the friend came or left with the menu up.
+    if (strcmp(what, "invite") == 0 && MenuSaysMate() != g_session.Connected()) {
+        OverlayNotice(g_session.Connected() ? "Your friend is here now. Open the menu again to go to them." : "Your friend has left. Open the menu again to invite them.");
+        return;
     }
     if (strcmp(what, "invite") == 0 && g_session.Connected()) {  // the entry says GO TO FRIEND then
         PlayerState me = {};
@@ -1207,6 +1219,7 @@ void CoopTick()
     DownedHolding(inLevel ? local.weapon : 0);
     g_session.Tick(now, inLevel && together && g_session.Connected() ? &local : nullptr);
 
+    MenuSetMate(g_session.Connected());  // for the host as much as for the friend
     if (g_wire.IsHost()) ShareWorld(now, inLevel, local);
     else EnterWorld(now, inLevel);
     ShowLobby(now, InLobbyNow(inLevel));
@@ -1403,8 +1416,15 @@ void CoopTick()
 
     if (g_session.HasFriendState() && now - lastReport >= 1000) {
         const PlayerState& f = g_session.FriendState();
-        Log("co-op: %s is at %s  %.1f %.1f %.1f", g_session.FriendName().c_str(), f.path, f.location[0],
-            f.location[1], f.location[2]);
+#ifndef BSCOOP_VIEWTEST
+        static std::string in;  // for players, once per level is enough
+        if (in != f.path)
+#endif
+            Log("co-op: %s is at %s  %.1f %.1f %.1f", g_session.FriendName().c_str(), f.path, f.location[0],
+                f.location[1], f.location[2]);
+#ifndef BSCOOP_VIEWTEST
+        in = f.path;
+#endif
         lastReport = now;
     }
 }

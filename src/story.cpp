@@ -17,7 +17,7 @@ enum { kLabel, kFlags, kLevel, kOn, kFields };
 Field g_f[kFields] = {{"Actor", "Label", 0}, {"Script", "enabled", 0}, {"Actor", "XLevel", 0}, {"Script", "scriptMessageClass", 0}};
 constexpr uint32_t kEnabled = 1, kExecuting = 4;
 
-struct Part { uint64_t id; bool personal, scene; uint8_t item; Cause cause; int pool; uint32_t give; std::string message; bool together; };
+struct Part { uint64_t id; bool personal, scene; uint8_t item; Cause cause; int pool; uint32_t give; std::string message; bool together, wild; };
 struct Waiting { uint64_t id, until; std::string why; };
 
 std::mutex g_lock;
@@ -200,12 +200,14 @@ bool LeaveOpen(uint32_t function, uint32_t action)
     return true;
 }
 
+Throttle g_throttle;  // under g_lock
 bool MayStart(uint32_t script, bool& tell)
 {
     std::lock_guard<std::mutex> hold(g_lock);
     auto it = g_scripts.find(script);
     tell = false;
     if (g_ours || g_inChild || it == g_scripts.end() || it->second.personal || PlayerObject() != g_forPlayer) return true;
+    if (it->second.wild && !g_throttle.May(it->second.id, GetTickCount64())) return false;
     bool yes = g_book.Starts(it->second.id, GetTickCount64(), it->second.cause);
     tell = yes;
     if (yes) g_whys.erase(script);
@@ -563,7 +565,7 @@ void StoryPrepare(bool together, const float kinAt[3], int kinYaw)
                 own = StoryItemOf(cls);
                 if (!_stricmp(label, "EnableApiaryRepop")) own = -1;  // gotEnzyme tells of the same one
             }
-            scripts[o] = {id, Personal(on, label), false, item, CauseOf(on), own, own < 0 ? 0 : give, on, !_stricmp(label, "TheaterFight_AtlasVO")};
+            scripts[o] = {id, Personal(on, label), false, item, CauseOf(on), own, own < 0 ? 0 : give, on, !_stricmp(label, "TheaterFight_AtlasVO"), Throttle::Wild(label)};
             g_byLabel[Get(o + g_f[kLabel].at)].push_back(o);
             byId[id] = o;
         }
@@ -583,7 +585,7 @@ void StoryPrepare(bool together, const float kinAt[3], int kinYaw)
         g_scripts.swap(scripts);
         g_volumes.swap(volumes);
         g_byId.swap(byId);
-        if (fresh) g_book.Forget(), g_in.clear(), g_whys.clear(), g_dice.Again();
+        if (fresh) g_throttle.Forget(), g_book.Forget(), g_in.clear(), g_whys.clear(), g_dice.Again();
         memcpy(g_poolClass, pool, sizeof pool);
         g_askNames.swap(askNames);
         g_askValue = known ? askValue : 0, g_askDice = known ? askDice : 0, g_askItems = known ? askItems : 0, g_takeItems = known ? takeItems : 0;

@@ -31,6 +31,35 @@ int main()
         Check(TooMuch(300, 200, 100) == 100 && TooMuch(300, 200, 40) == 40 && TooMuch(200, 200, 50) == 0 && TooMuch(150, 200, 50) == 0 && TooMuch(300, 0, 100) == 0,
               "only what the host bought is taken off, and never more");
     }
+    {
+        Bag mine, theirs;
+        mine.progress = theirs.progress = true;
+        mine.slots[1] = theirs.slots[1] = 2, mine.maxHealth = theirs.maxHealth = 200, mine.maxEve = theirs.maxEve = 35;
+        mine.plasmids = {"ElectricBolt", "Telekinesis"};
+        theirs.plasmids = {"ElectricBolt", "Telekinesis", "AirBlast", "SneakAttack", "HackingExpert", "BloodLust"};
+        Check(HostBought(mine, theirs, false, {}) == std::vector<std::string>({"AirBlast"}), "coming back: only what cannot be found was surely bought");
+        Check(HostBought(mine, theirs, true, {}) == std::vector<std::string>({"AirBlast", "SneakAttack"}), "together all the time: what was not shared was bought");
+        Check(HostBought(mine, theirs, true, {"sneakattack"}) == std::vector<std::string>({"AirBlast"}), "found a moment before leaving: it stays");
+        mine.plasmids = {"Telekinesis", "Incineration"}, theirs.plasmids = {"IncinerationTwo", "ElectricBoltTwo", "IcicleAssaultTwo"};
+        Check(HostBought(mine, theirs, true, {}) == std::vector<std::string>({"IncinerationTwo", "IcicleAssaultTwo"}), "nobody is left without a bolt the story needs");
+        // The host bought for 300; the friend has all of it, and 300 of their own.
+        theirs.plasmids = {"AirBlast", "ArmoredBody", "MedHypoOmnisynthesis", "BioAmmoEfficiency", "IcicleAssault", "SneakAttack"};
+        mine.plasmids = theirs.plasmids;
+        mine.adam = 300;
+        mine.equipped[1][0] = "ArmoredBody", mine.inHand = "ShockGame.AirBlast";
+        Check(NeverPaidFor(mine, theirs) == std::vector<std::string>({"MedHypoOmnisynthesis", "BioAmmoEfficiency", "IcicleAssault"}), "taken back up to what is over; not what is in use or was found");
+        mine.adam = 210;
+        Check(NeverPaidFor(mine, theirs).empty(), "a little more than the host is no proof");
+        mine.adam = 300, theirs.maxHealth = 270;
+        Check(NeverPaidFor(mine, theirs).empty(), "nor when the host spent it on health");
+        theirs.maxHealth = 200;
+        mine.own = true;
+        Bag again;
+        mine.map = "2-Fisheries";
+        Check(NeverPaidFor(mine, theirs).empty() && ReadBag(WriteBag(mine), again) && again.own, "and it is done once only");
+        mine.own = false;
+        Check(ReadBag(WriteBag(mine), again) && !again.own, "a file from before says nothing");
+    }
     Bag host = b;
     host.items["ShockGame.Pistol_Bullet"] = 10, host.items["New.Thing"] = 3;
     auto change = BagChanges(later, host);

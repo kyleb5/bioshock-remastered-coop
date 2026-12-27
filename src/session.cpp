@@ -317,6 +317,7 @@ void Session::Handle(uint64_t now, const uint8_t* data, int size, const PlayerSt
         strncpy_s(ok.name, link_.SelfName().c_str(), _TRUNCATE);
         link_.Send(&ok, sizeof ok, true);
         friendName_ = Clean(m.name, sizeof m.name);
+        LogHide(friendName_.c_str());
         if (!connected_) Log("co-op: %s joined", friendName_.c_str());
         friendInside_ = h.reason == 1;
         connected_ = true;
@@ -325,6 +326,7 @@ void Session::Handle(uint64_t now, const uint8_t* data, int size, const PlayerSt
         Welcome m;
         memcpy(&m, data, sizeof m);
         friendName_ = Clean(m.name, sizeof m.name);
+        LogHide(friendName_.c_str());
         if (!connected_) Log("co-op: connected to %s", friendName_.c_str());
         fail_ = Fail::None;
         connected_ = true;

@@ -3,6 +3,7 @@
 
 #include <windows.h>
 #include <shlobj.h>
+#include <algorithm>
 #include <atomic>
 #include <mutex>
 #include <cstring>
@@ -58,6 +59,36 @@ bool ReadAll(const std::wstring& path, std::vector<uint8_t>& bytes)
 
 bool IsSave(const std::vector<uint8_t>& b) { return b.size() > 64 && b.size() <= kBiggest && !memcmp(b.data(), "RGMH", 4); }
 
+// The first copy and the ten newest stay. Only what WorldBackUp made is taken away: folders
+// with a date for a name, and the saves in them. One with anything else in it stays, too.
+void DropOldCopies()
+{
+    constexpr size_t kNewest = 10;
+    std::vector<std::wstring> copies;
+    WIN32_FIND_DATAW d;
+    HANDLE find = FindFirstFileW((g_backup + L"\\*").c_str(), &d);
+    if (find == INVALID_HANDLE_VALUE) return;
+    do {
+        const std::wstring name = d.cFileName;
+        bool dated = (d.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && !(d.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) && name.size() == 15;
+        for (size_t i = 0; dated && i < name.size(); ++i) dated = i == 8 ? name[i] == L'-' : name[i] >= L'0' && name[i] <= L'9';
+        if (dated) copies.push_back(name);
+    } while (FindNextFileW(find, &d));
+    FindClose(find);
+    std::sort(copies.begin(), copies.end());
+    int gone = 0;
+    for (size_t i = 1; i + kNewest < copies.size(); ++i) {
+        const std::wstring at = g_backup + L"\\" + copies[i];
+        find = FindFirstFileW((at + L"\\*.bsb").c_str(), &d);
+        if (find != INVALID_HANDLE_VALUE) {
+            do DeleteFileW((at + L"\\" + d.cFileName).c_str()); while (FindNextFileW(find, &d));
+            FindClose(find);
+        }
+        gone += RemoveDirectoryW(at.c_str()) != 0;
+    }
+    if (gone) Log("world: %d old copies of your saves removed; the first and the %u newest stay", gone, static_cast<unsigned>(kNewest));
+}
+
 }  // namespace
 
 // Nothing is meant to touch them; this is in case something does anyway.
@@ -89,7 +120,10 @@ bool WorldBackUp()
         ++count;
     } while (FindNextFileW(find, &d));
     FindClose(find);
-    if (ok) Log("world: backed up %d of your own saves first", count);
+    if (ok) {
+        Log("world: backed up %d of your own saves first", count);
+        DropOldCopies();
+    }
     return g_backedUp = ok;
 }
 
@@ -334,6 +368,14 @@ void WorldBeforeLoad(const wchar_t* name)
     g_load = LoadStep::Reading;
 }
 
+// The save was missing or damaged: this player is still where they were, in the host's world.
+void WorldLoadFailed(bool wasHosts)
+{
+    if (!wasHosts || g_hosts.exchange(true)) return;
+    Log("world: that save did not load, so this is still the host's world; saving is off again");
+    g_news = "That save could not be loaded. You are still in the host's world, where saving is off.";
+}
+
 void WorldAfterLoad(const wchar_t* name)
 {
     if (!name || wcscmp(name, kJoin) != 0) return;
@@ -410,15 +452,32 @@ int __fastcall MyClean(void* self, void*, const wchar_t* name, int a)
 {
     return WorldMaySave(name) ? g_cleanOn(self, name, a) : 0;
 }
+// The game makes itself a new number each time a load has gone through, and at no other time.
+struct LoadNumber { uint32_t part[4] = {}; bool known = false; };
+uint32_t g_loadNumberAt = 0;
+LoadNumber LoadNumberNow()
+{
+    LoadNumber n;
+    uint32_t in = 0;
+    n.known = g_loadNumberAt && Peek(&in, g_loadNumberAt, 4) && in && Peek(n.part, in + 0xA98, sizeof n.part);
+    return n;
+}
 int __fastcall MyLoad(void* self, void*, const wchar_t* name)
 {
     std::wstring kept = name ? name : L"";  // the game empties its own copy
     Log("world: the game is loading \"%ls\"", kept.c_str());
     if (!WorldMayLoad(kept.c_str())) return 0;
+    const bool wasHosts = g_hosts;
+    const LoadNumber before = LoadNumberNow();
     WorldBeforeLoad(kept.c_str());
     if (!g_hosts) g_loadedOwn = true;
     int result = g_loadOn(self, name);
     WorldAfterLoad(kept.c_str());
+    const LoadNumber after = LoadNumberNow();
+    if (before.known && after.known && !memcmp(before.part, after.part, sizeof after.part)) {
+        Log("world: \"%ls\" did not load", kept.c_str());
+        WorldLoadFailed(wasHosts);
+    }
     return result;
 }
 int __fastcall MyExec(void* self, void*, const wchar_t* command, void* out)
@@ -474,6 +533,7 @@ bool WorldGuard(uint8_t* base)
         g_cleanOn = reinterpret_cast<CleanFn>(Detour(at(0x10DE3B00), clean, sizeof clean, reinterpret_cast<void*>(&MyClean)));
         g_loadOn = reinterpret_cast<LoadFn>(Detour(at(0x10DE2EE0), plain, 5, reinterpret_cast<void*>(&MyLoad)));
         if (!g_cleanOn || !g_loadOn || !VirtualProtect(exec, sizeof *exec, PAGE_READWRITE, &old)) return false;
+        g_loadNumberAt = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(at(0x12166FF4)));
         g_execOn = reinterpret_cast<ExecFn>(*exec);
         InterlockedExchangePointer(exec, reinterpret_cast<void*>(&MyExec));
         VirtualProtect(exec, sizeof *exec, old, &old);

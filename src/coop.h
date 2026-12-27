@@ -5,7 +5,7 @@
 #include <string>
 
 void CoopWatch(const wchar_t* iniPath);  // once the game is running its own code; before CoopInit
-void CoopInit();                         // once the game has started Steam
+bool CoopInit();                         // once the game has started Steam; false: not yet, ask again
 void CoopCommand(const char* what);  // "host", "join", "invite", "leave"
 void CoopTick();
 

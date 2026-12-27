@@ -35,8 +35,8 @@ The joining screen shows a code such as `BC-02`. A number after it, as in `BC-06
 
 | Problem | What to do |
 |---|---|
-| No CO-OP entry on the main menu | Run the installer again. Steam may have restored the menu file. |
-| "Your game's menu file is not the version this mod knows" | In Steam: BioShock Remastered > Properties > Installed Files > Verify. Then run the installer again. |
+| No CO-OP entry on the main menu | Check that `dinput8.dll` is in `Build\Final`, next to `BioshockHD.exe`. |
+| "BioShock did not start properly the last two times" | The game runs without the mod this once. The next start has co-op again. If it keeps happening, report it. |
 | Steam's invite window does not open | Switch on the Steam overlay and start the game from Steam. |
 | A door or wall keeps you from your friend | **GO TO FRIEND** in the pause menu. |
 | An enemy, or your friend, looks wrong on one screen | Note the time and what you saw, then report it as below. |
@@ -50,9 +50,10 @@ Open an [issue](https://github.com/kyleb5/bioshock-remastered-coop/issues) with:
 - the time it happened, as exactly as you can
 - if the game crashed: the newest `BioshockHD.exe` file in `%LOCALAPPDATA%\CrashDumps`, if there is one. Say that you have
   it, but do not post it: it can contain private data.
-- `bscoop.log` from **both** PCs, from the game's `Build\Final` folder. Copy it **before you start BioShock again**.
+- `bscoop.log` from **both** PCs, from the game's `Build\Final` folder. If you have started BioShock again since, send
+  `bscoop-last.log`; after a second start it is gone.
 
-Read the log before you post it: it contains your friend's Steam name. Never post `bscoop.ini`, which
+Read the log before you post it. Logs from 0.32 and older contain your friend's Steam name. Never post `bscoop.ini`, which
 contains your password.
 
 Look at [Known problems](known-problems.md) first.

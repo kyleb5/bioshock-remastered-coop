@@ -35,6 +35,7 @@ struct Bag {
     std::string inHand;                       // the plasmid chosen, class path
     std::set<uint64_t> emptied;               // bodies and boxes, see loot.cpp
     std::vector<std::string> hostWeapons;     // what the host had when this friend last came in; none in older files
+    bool own = false;                         // no longer holds what a host bought; not so in files from before 0.30
     int reach = -1;                           // the furthest level been to with these things, see StoryOrder
 
     int SlotsOf(int track) const  // from 0; older files only have the last kind within the sum
@@ -67,6 +68,7 @@ inline std::string WriteBag(const Bag& b)
         if (!b.inHand.empty()) s += "inhand " + b.inHand + "\n";
     }
     for (auto& w : b.hostWeapons) s += "hostweapon " + w + "\n";
+    if (b.own) s += "own 1\n";
     if (b.reach >= 0) s += "reach " + std::to_string(b.reach) + "\n";
     for (uint64_t e : b.emptied) snprintf(line, sizeof line, "emptied %016llX\n", static_cast<unsigned long long>(e)), s += line;
     return s + "end\n";
@@ -106,6 +108,7 @@ inline bool ReadBag(const std::string& text, Bag& b)
         }
         else if (what == "emptied") b.emptied.insert(strtoull(rest.c_str(), nullptr, 16));
         else if (what == "hostweapon") b.hostWeapons.push_back(rest);
+        else if (what == "own") b.own = true;
         else if (what == "reach") b.reach = atoi(rest.c_str());
         else if (what == "combatslots") b.combatSlots = atoi(rest.c_str());
         else if (what == "progress") b.progress = true;
@@ -155,6 +158,87 @@ inline void CarryOn(const Absent& a, Bag& now)
     for (auto& i : a.items) if (now.items[i.first] == 0) now.items[i.first] = i.second;
     for (auto& w : a.weapons) if (!now.Has(w)) now.weapons.push_back(w);
     for (auto& p : a.plasmids) if (std::find(now.plasmids.begin(), now.plasmids.end(), p) == now.plasmids.end()) now.plasmids.push_back(p);
+}
+
+// What the Gatherer's Gardens sell, for how much ADAM, and whether it can be found as well.
+struct Ware { const char* name; int least, most; bool found; };
+inline const Ware* WareOf(const std::string& plasmid)
+{
+    static const Ware all[] = {
+    {"AirBlast", 40, 40, false}, {"AirBlastTwo", 80, 80, false}, {"AlarmExpert", 20, 20, true}, {"ArmoredBody", 20, 20, false},
+    {"BerserkRage", 30, 60, true}, {"BioAmmoEfficiency", 20, 20, false}, {"ChargedBursts", 20, 20, true}, {"DecoyHuman", 30, 60, false},
+    {"DeepResearcher", 20, 20, true}, {"EfficientCrafter", 50, 50, true}, {"ElectricBody", 20, 20, true}, {"ElectricBodyTwo", 50, 50, true},
+    {"ElectricBoltThree", 120, 150, false}, {"ElectricBoltTwo", 20, 120, false}, {"ElectronicsExpert", 20, 20, true},
+    {"ElectronicsExpertTwo", 50, 50, true}, {"EyeForDetail", 20, 20, true}, {"FreezingNimbus", 20, 20, true}, {"FreezingNimbusTwo", 50, 50, true},
+    {"GeneticHacker", 20, 20, true}, {"HackingExpertTwo", 50, 50, false}, {"HealthyConsumer", 20, 20, false}, {"HealthyConsumerTwo", 40, 40, true},
+    {"IcicleAssault", 60, 60, false}, {"IcicleAssaultThree", 120, 150, false}, {"IcicleAssaultTwo", 80, 100, false},
+    {"IncinerationThree", 120, 150, false}, {"IncinerationTwo", 20, 80, false}, {"InsectSwarmPlasmid", 5, 60, false},
+    {"InsectSwarmPlasmidThree", 120, 120, false}, {"InsectSwarmPlasmidTwo", 40, 80, false}, {"MachineBully", 20, 20, false},
+    {"MachineBullyTwo", 50, 50, false}, {"MedHypoOmnisynthesis", 20, 20, false}, {"MedHypoOmnisynthesisTwo", 50, 50, true},
+    {"MedicineFriendly", 20, 20, true}, {"MedicineFriendlyThree", 60, 60, true}, {"MedicineFriendlyTwo", 40, 40, true}, {"MeleeMaster", 20, 20, true},
+    {"NearSightedCameras", 20, 20, true}, {"NearSightedCamerasTwo", 50, 50, true}, {"SecurityBeacon", 30, 60, true},
+    {"SecuritySystemsExpert", 20, 20, true}, {"ShorterAlarm", 20, 20, true}, {"ShorterAlarmTwo", 50, 50, true}, {"SlowFlow", 20, 20, true},
+    {"SlowFlowTwo", 50, 50, false}, {"SneakAttack", 20, 20, true}, {"SneakAttackTwo", 50, 50, false}, {"SpringboardTrap", 30, 60, false},
+    {"SpringboardTrapTwo", 80, 80, false}, {"Superheated", 20, 20, false}, {"SuperheatedTwo", 50, 50, false}, {"VendingExpert", 20, 20, false},
+    {"VendingExpertTwo", 50, 50, false}};
+    for (const Ware& w : all) if (!_stricmp(w.name, plasmid.c_str())) return &w;
+    return nullptr;
+}
+
+inline bool Among(const std::vector<std::string>& list, const std::string& name)
+{
+    return std::any_of(list.begin(), list.end(), [&](const std::string& s) { return !_stricmp(s.c_str(), name.c_str()); });
+}
+
+// "ElectricBoltTwo" takes the place of "ElectricBolt".
+inline bool IsNewer(const std::string& p)
+{
+    auto ends = [&](const char* e) { const size_t n = strlen(e); return p.size() > n && !_stricmp(p.c_str() + p.size() - n, e); };
+    return ends("Two") || ends("Three");
+}
+
+// The host's level holds what the host bought. What was found is for both: it was shared at
+// once if both were there; found while the friend was away, it is theirs now.
+inline std::vector<std::string> HostBought(const Bag& kept, const Bag& host, bool together, const std::set<std::string, AnyCase>& shared)
+{
+    std::vector<std::string> out;
+    for (auto& p : host.plasmids) {
+        const Ware* w = WareOf(p);
+        if (!w || Among(kept.plasmids, p) || shared.count(p) || (!together && w->found)) continue;
+        // The story cannot be finished without these two: better a newer one than none.
+        const bool needed = IsNewer(p) && (!_strnicmp(p.c_str(), "Incineration", 12) || !_strnicmp(p.c_str(), "ElectricBolt", 12));
+        if (needed && std::none_of(kept.plasmids.begin(), kept.plasmids.end(), [&](const std::string& k) { return !_strnicmp(k.c_str(), p.c_str(), 12); })) continue;
+        out.push_back(p);
+    }
+    return out;
+}
+
+// Before 0.30 the friend kept what the host bought. Both get the same ADAM, so whoever has
+// more to show for it than the host has was given the rest. That much is taken back once: only
+// what the host has as well, can only be bought and is not in use. Where a price is not
+// certain, or a gift may not have been opened yet, it is counted in the friend's favour.
+inline std::vector<std::string> NeverPaidFor(const Bag& kept, const Bag& host)
+{
+    std::vector<std::string> out;
+    if (kept.own || !kept.progress) return out;
+    constexpr int kDoubt = 200, kDearestUpgrade = 100;
+    int over = kept.adam - host.adam - kDoubt;
+    for (auto& p : kept.plasmids) if (const Ware* w = WareOf(p)) if (!w->found && !Among(host.plasmids, p)) over += w->least;
+    for (auto& p : host.plasmids) if (const Ware* w = WareOf(p)) if (!Among(kept.plasmids, p)) over -= w->most;
+    for (int t = 0; t < kTracks; ++t) over -= kDearestUpgrade * (std::max)(0, host.SlotsOf(t) - kept.SlotsOf(t));
+    if (host.maxHealth > kept.maxHealth + 1) over -= kDearestUpgrade * (1 + static_cast<int>((host.maxHealth - kept.maxHealth) / 20));
+    if (host.maxEve > kept.maxEve + 1) over -= kDearestUpgrade * (1 + static_cast<int>((host.maxEve - kept.maxEve) / 5));
+    auto inUse = [&](const std::string& p) {
+        for (auto& track : kept.equipped) for (auto& e : track) if (!_stricmp(e.c_str(), p.c_str())) return true;
+        return !_stricmp(kept.inHand.substr(kept.inHand.rfind('.') + 1).c_str(), p.c_str());
+    };
+    for (auto& p : kept.plasmids) {
+        const Ware* w = WareOf(p);
+        if (!w || w->found || IsNewer(p) || !Among(host.plasmids, p) || inUse(p) || w->most > over) continue;  // without a newer one they might have none at all
+        out.push_back(p);
+        over -= w->most;
+    }
+    return out;
 }
 
 // How much of what a host bought to take off again: never more than was bought.

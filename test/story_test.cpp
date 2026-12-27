@@ -16,6 +16,11 @@ static void Pass(Side& from, Side& to, uint64_t now)
 
 int main()
 {
+    Throttle hives;
+    int started = 0;
+    for (uint64_t t = 1000; t < 7000; t += 5) started += hives.May(1, t);
+    Check(started == 24 && hives.May(2, 6999) && Throttle::Wild("DamagedHive_13") && Throttle::Wild("damagedhive") && !Throttle::Wild("gotEnzyme"),
+          "hives that burn for six seconds start their script 24 times, not 1200");
     Side a, b;
     Set(a, 1, 1000); Pass(a, b, 1050); Pass(b, a, 1050);
     Check(a.runs[1] == 1 && b.runs[1] == 1, "one player sets it off, it runs for both");

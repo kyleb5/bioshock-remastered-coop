@@ -7,12 +7,18 @@
 #include "overlay.h"
 #include "menu.h"
 #include "ghost.h"
+#include "ownmenu.h"
+#include "logtext.h"
+#include <algorithm>
 #include <cstdarg>
 #include <cstdio>
 #include <cwchar>
 #include <cstring>
+#include <mutex>
 
 static HMODULE g_self = nullptr;
+static HANDLE g_decided = nullptr;  // whether the mod is on this time
+static volatile LONG g_ownMenu = 0;
 
 static bool BesideDll(const wchar_t* file, wchar_t (&path)[MAX_PATH])
 {
@@ -29,7 +35,7 @@ extern "C" BOOL BsDumpNow()
     return BesideDll(L"bscoop-objects.txt", path) && DumpObjects(path);
 }
 
-// Logs the player once a second, only when something changed.
+// Logs the player once a second, only when something changed; for players, once per level.
 extern "C" BOOL BsTrackNow()
 {
     static PlayerState last = {};
@@ -40,7 +46,11 @@ extern "C" BOOL BsTrackNow()
         present = false;
         return FALSE;
     }
+#ifdef BSCOOP_VIEWTEST
     if (!present || memcmp(&p, &last, sizeof p) != 0)
+#else
+    if (!present || strcmp(p.path, last.path) != 0)
+#endif
         Log("%s  pos %.1f %.1f %.1f  yaw %d", p.path, p.location[0], p.location[1],
             p.location[2], p.rotation[1] & 0xFFFF);
     last = p;
@@ -66,6 +76,7 @@ extern "C" BOOL BsOverlayPoint(const char* id, int* x, int* y) { return OverlayP
 extern "C" void BsLobbyStart() { LobbyTestStart(); }
 extern "C" void BsLobbyPoll() { LobbyTestPoll(); }
 
+#ifdef BSCOOP_VIEWTEST
 // True once per press of Ctrl+<key> while the game window is in front.
 static bool Pressed(int key, bool& wasDown)
 {
@@ -98,6 +109,16 @@ static void RunCommandFile()
              strcmp(cmd, "invite") == 0 || strcmp(cmd, "leave") == 0) CoopCommand(cmd);
     else Log("unknown command");
 }
+#endif
+
+static std::mutex g_logLock;
+static LogNames g_logNames;  // under g_logLock
+
+void LogHide(const char* name)
+{
+    std::lock_guard<std::mutex> hold(g_logLock);
+    g_logNames.Friend(name);
+}
 
 void Log(const char* fmt, ...)
 {
@@ -117,17 +138,62 @@ void Log(const char* fmt, ...)
     }();
     if (!BesideDll(guest ? L"bscoop-guest.log" : L"bscoop.log", path)) return;
 
+    va_list args;
+    va_start(args, fmt);
+    std::string line(static_cast<size_t>((std::max)(0, _vscprintf(fmt, args))) + 1, 0);
+    va_end(args);
+    va_start(args, fmt);
+    if (vsnprintf_s(&line[0], line.size(), _TRUNCATE, fmt, args) < 0) line = fmt;
+    va_end(args);
+    line.resize(strlen(line.c_str()));
+
+    std::lock_guard<std::mutex> hold(g_logLock);
+    static bool begun = false;
+    if (!begun) {
+        begun = true;
+        char* home = nullptr;
+        size_t n = 0;
+        if (_dupenv_s(&home, &n, "USERPROFILE") == 0 && home) g_logNames.Home(home);
+        free(home);
+#ifndef BSCOOP_VIEWTEST
+        // A new log each time the game starts. The one before it stays: it is the one that
+        // matters after a crash.
+        wchar_t before[MAX_PATH];
+        if (BesideDll(guest ? L"bscoop-guest-last.log" : L"bscoop-last.log", before)) MoveFileExW(path, before, MOVEFILE_REPLACE_EXISTING);
+#endif
+    }
     FILE* f = _wfsopen(path, L"a", _SH_DENYNO);
     if (!f) return;
     SYSTEMTIME t;
     GetLocalTime(&t);
-    fprintf(f, "%02u:%02u:%02u.%03u ", t.wHour, t.wMinute, t.wSecond, t.wMilliseconds);
-    va_list args;
-    va_start(args, fmt);
-    vfprintf(f, fmt, args);
-    va_end(args);
-    fputc('\n', f);
+    fprintf(f, "%02u:%02u:%02u.%03u %s\n", t.wHour, t.wMinute, t.wSecond, t.wMilliseconds, g_logNames.Clean(line).c_str());
     fclose(f);
+}
+
+// The mod's own thread must never take the game down with it.
+template <class Step>
+static bool Survives(const char* what, Step step)
+{
+    __try {
+        step();
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        Log("%s: fault 0x%08lX; the game goes on", what, GetExceptionCode());
+        return false;
+    }
+}
+
+// Two launches in a row that never got as far as the main menu: the third goes without the
+// mod, so that the game itself can always be played. The one after that has it again.
+static volatile LONG g_off = 0;
+static bool SitOut(const wchar_t* settings)
+{
+    const UINT tries = GetPrivateProfileIntW(L"start", L"tries", 0, settings);
+    const bool out = tries >= 2;
+    wchar_t next[8];
+    swprintf_s(next, L"%u", out ? 0 : tries + 1);
+    WritePrivateProfileStringW(L"start", L"tries", next, settings);
+    return out;
 }
 
 static volatile LONG g_gameRuns = 0;  // the game has asked for its input, so its code is in place
@@ -135,7 +201,7 @@ static volatile LONG g_gameRuns = 0;  // the game has asked for its input, so it
 static DWORD WINAPI ModThread(LPVOID)
 {
     // The drawing test takes the buttons' commands itself.
-    if (GetEnvironmentVariableW(L"BSCOOP_DRAW_TEST", nullptr, 0)) return 0;
+    if (GetEnvironmentVariableW(L"BSCOOP_DRAW_TEST", nullptr, 0)) return SetEvent(g_decided), 0;
     wchar_t exe[MAX_PATH] = {};
     GetModuleFileNameW(nullptr, exe, MAX_PATH);
     BYTE* base = reinterpret_cast<BYTE*>(GetModuleHandleW(nullptr));
@@ -146,29 +212,49 @@ static DWORD WINAPI ModThread(LPVOID)
     Log("image base %p, size 0x%lX, build stamp 0x%lX",
         base, nt->OptionalHeader.SizeOfImage, nt->FileHeader.TimeDateStamp);
 
+#ifdef BSCOOP_VIEWTEST
     Log("Ctrl+F10 in a level dumps objects, Ctrl+F11 runs the Steam lobby test");
-    wchar_t settings[MAX_PATH] = {};
+    bool dumpDown = false, lobbyDown = false;
+#endif
+    static wchar_t settings[MAX_PATH] = {};
     BesideDll(L"bscoop.ini", settings);
-    // Once the game's own CO-OP entry has worked, the floating button goes away.
-    bool menuWorks = GetPrivateProfileIntW(L"menu", L"page", 0, settings) != 0;
+#ifndef BSCOOP_VIEWTEST
+    if (SitOut(settings)) {
+        g_off = 1;
+        SetEvent(g_decided);
+        Log("start: the last two launches did not reach the main menu; the mod is off this time");
+        MessageBoxW(nullptr, L"BioShock did not start properly the last two times, so the co-op mod is off for now. "
+                             L"The game starts without it.\n\n"
+                             L"Next time you start BioShock, co-op is back on.",
+                    L"BioShock Co-op", MB_OK | MB_ICONINFORMATION | MB_TOPMOST | MB_SETFOREGROUND);
+        return 0;
+    }
+#endif
+    SetEvent(g_decided);
+    // Without the game's own CO-OP entry there is a floating button.
+    bool menuWorks = false;
     MenuSetPage({OverlayMenuChoose, OverlayMenuText});
     bool watching = false, coopReady = false, overlayTried = false;
     // Drawing may only be hooked once the game has set up its own: before that,
     // Steam's overlay and this one end up calling each other until the game dies.
     // How long that takes differs per PC, so the game's menu system is the sign.
-    const ULONGLONG overlayFirst = GetTickCount64() + 5000, overlayLast = GetTickCount64() + 60000;
-    ULONGLONG menuSeen = 0;
+    // However long that takes: there is no going ahead without it.
+    const ULONGLONG began = GetTickCount64(), overlayFirst = began + 5000;
+    ULONGLONG menuSeen = 0, coopNext = 0, drawnAt = 0;
+    int coopTries = 0, faults = 0;
+    bool started = false;
     ULONGLONG coopAt = GetTickCount64() + 10000;  // after the game has started Steam
-    bool dumpDown = false, lobbyDown = false;
     ULONGLONG nextTrack = GetTickCount64() + 10000;  // let the engine start
     for (;;) {
         Sleep(50);
         if (GetTickCount64() >= nextTrack) {
+            menuWorks = menuWorks || g_ownMenu;
             bool onMenu = BsTrackNow() == FALSE;  // menu, not in a level
             OverlayShowButton(onMenu && !menuWorks);
             OverlayShowVersion(onMenu && MenuOnMain());
             nextTrack = GetTickCount64() + 1000;
         }
+#ifdef BSCOOP_VIEWTEST
         if (Pressed(VK_F10, dumpDown)) {
             Log("dump requested");
             MessageBeep(MB_OK);
@@ -179,31 +265,48 @@ static DWORD WINAPI ModThread(LPVOID)
             MessageBeep(MB_OK);
             LobbyTestStart();
         }
+        RunCommandFile();
+        LobbyTestPoll();
+#endif
         if (!watching && (g_gameRuns || GetTickCount64() >= coopAt)) {
             watching = true;
-            CoopWatch(settings);
+            Survives("start: the game's code", [] { CoopWatch(settings); });
         }
-        if (!coopReady && GetTickCount64() >= coopAt) {
-            coopReady = true;
-            CoopInit();
+        if (!coopReady && g_gameRuns && GetTickCount64() >= coopAt && GetTickCount64() >= coopNext) {
+            static bool ready;
+            ready = true;  // after a fault it is not asked again
+            Survives("start: co-op", [] { ready = CoopInit(); });
+            coopReady = ready || ++coopTries >= 60;
+            coopNext = GetTickCount64() + 3000;
         }
         if (!menuSeen && MenuHooked()) menuSeen = GetTickCount64();
         if (!overlayTried && GetTickCount64() >= overlayFirst &&
-            ((menuSeen && GetTickCount64() - menuSeen >= 3000) || GetTickCount64() >= overlayLast)) {
+            menuSeen && GetTickCount64() - menuSeen >= 3000) {
             overlayTried = true;
-            wchar_t ini[MAX_PATH];
-            if (BesideDll(L"bscoop.ini", ini)) OverlayStart(ini);
+            Survives("start: drawing", [] { OverlayStart(settings); });
+            drawnAt = GetTickCount64();
         }
-        MenuHookTick();
+        // The game's code is only looked through once it runs.
+        if (g_gameRuns) Survives("menu", [] { MenuHookTick(); });
+        // Past the point where it went wrong for people, or up for long enough anyway.
+        if (!started && ((drawnAt && GetTickCount64() - drawnAt >= 8000) || GetTickCount64() - began >= 240000)) {
+            started = true;
+#ifndef BSCOOP_VIEWTEST
+            WritePrivateProfileStringW(L"start", L"tries", L"0", settings);
+#endif
+        }
         if (!menuWorks && MenuPageWorks()) {
             menuWorks = true;
             OverlayShowButton(false);
             WritePrivateProfileStringW(L"menu", L"page", L"1", settings);
         }
-        if (const char* pressed = OverlayTakeCommand()) CoopCommand(pressed);
-        CoopTick();
-        RunCommandFile();
-        LobbyTestPoll();
+        if (faults < 5 && !Survives("co-op", [] {
+                if (const char* pressed = OverlayTakeCommand()) CoopCommand(pressed);
+                CoopTick();
+            }) && ++faults == 5) {
+            Log("co-op: off until the game is started again");
+            OverlayNotice("Co-op has stopped working. Restart the game to play together again.");
+        }
     }
 }
 
@@ -229,14 +332,28 @@ extern "C" HRESULT WINAPI DirectInput8Create(HINSTANCE inst, DWORD version, REFI
     HRESULT hr = fn(inst, version, iid, out, outer);
     Log("DirectInput8Create -> 0x%08lX", hr);
     g_gameRuns = 1;
-    if (SUCCEEDED(hr) && out) OverlayHookDirectInput(*out);
+    if (SUCCEEDED(hr) && out && !g_off) OverlayHookDirectInput(*out);
     return hr;
+}
+
+// The game is about to read its menu: it gets the one with CO-OP in it.
+static void GiveMenu()
+{
+    WaitForSingleObject(g_decided, 5000);
+    if (g_off) return;
+    Survives("start: the menu", [] {
+        wchar_t menu[MAX_PATH], copy[MAX_PATH];
+        if (BesideDll(L"..\\..\\ContentBaked\\pc\\FlashMovies\\pausePC.swf", menu) && BesideDll(L"bscoop-menu.swf", copy))
+            g_ownMenu = OwnMenuPrepare(g_self, menu, copy);
+    });
 }
 
 BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID)
 {
     if (reason == DLL_PROCESS_ATTACH) {
         g_self = inst;
+        g_decided = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        OwnMenuServe(GiveMenu);
         DisableThreadLibraryCalls(inst);
         // Real work happens on a thread: DllMain must not block or load libraries.
         HANDLE t = CreateThread(nullptr, 0, ModThread, nullptr, 0, nullptr);

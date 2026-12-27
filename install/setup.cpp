@@ -3,15 +3,15 @@
 // by applying steps to the player's own pausePC.swf.
 //   setup.exe [--game <folder>] [--quiet] [--remove]
 #include <windows.h>
-#include <bcrypt.h>
 #include <shellapi.h>
 #include <tlhelp32.h>
 #include <cstdint>
 #include <string>
 #include <vector>
+#include "../src/menupatch.h"
 
 namespace {
-using Bytes = std::vector<uint8_t>;
+using namespace menupatch;
 const wchar_t kTitle[] = L"BioShock Co-op";
 bool g_quiet = false;
 
@@ -20,94 +20,6 @@ int Say(const std::wstring& text, UINT kind)
     if (g_quiet) return kind & MB_YESNOCANCEL ? IDYES : IDOK;
     return MessageBoxW(nullptr, text.c_str(), kTitle, kind | MB_SETFOREGROUND);
 }
-
-bool Exists(const std::wstring& p) { return GetFileAttributesW(p.c_str()) != INVALID_FILE_ATTRIBUTES; }
-
-bool Read(const std::wstring& path, Bytes& out)
-{
-    HANDLE f = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
-    if (f == INVALID_HANDLE_VALUE) return false;
-    LARGE_INTEGER size = {};
-    DWORD got = 0;
-    bool ok = GetFileSizeEx(f, &size) && size.QuadPart < 200 << 20;
-    if (ok) {
-        out.resize(static_cast<size_t>(size.QuadPart));
-        ok = out.empty() || (ReadFile(f, out.data(), static_cast<DWORD>(out.size()), &got, nullptr) && got == out.size());
-    }
-    CloseHandle(f);
-    return ok;
-}
-
-// Written beside the target first, so a full disk or a crash never leaves half a file.
-bool Write(const std::wstring& path, const uint8_t* data, size_t size)
-{
-    std::wstring temp = path + L".bscoop-new";
-    HANDLE f = CreateFileW(temp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
-    if (f == INVALID_HANDLE_VALUE) return false;
-    DWORD wrote = 0;
-    bool ok = WriteFile(f, data, static_cast<DWORD>(size), &wrote, nullptr) && wrote == size;
-    ok = CloseHandle(f) && ok;
-    if (ok) ok = MoveFileExW(temp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
-    if (!ok) DeleteFileW(temp.c_str());
-    return ok;
-}
-
-bool IsHash(const Bytes& data, const uint8_t want[32])
-{
-    BCRYPT_ALG_HANDLE alg = nullptr;
-    uint8_t got[32] = {};
-    if (BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, nullptr, 0)) return false;
-    BCRYPT_HASH_HANDLE h = nullptr;
-    bool ok = !BCryptCreateHash(alg, &h, nullptr, 0, nullptr, 0, 0) &&
-              !BCryptHashData(h, const_cast<uint8_t*>(data.data()), static_cast<ULONG>(data.size()), 0) &&
-              !BCryptFinishHash(h, got, 32, 0);
-    if (h) BCryptDestroyHash(h);
-    BCryptCloseAlgorithmProvider(alg, 0);
-    return ok && memcmp(got, want, 32) == 0;
-}
-
-struct Part { const uint8_t* data = nullptr; size_t size = 0; };
-Part Inside(int id)
-{
-    HRSRC r = FindResourceW(nullptr, MAKEINTRESOURCEW(id), MAKEINTRESOURCEW(10));
-    HGLOBAL g = r ? LoadResource(nullptr, r) : nullptr;
-    return g ? Part{static_cast<const uint8_t*>(LockResource(g)), SizeofResource(nullptr, r)} : Part{};
-}
-
-struct Patch {
-    uint32_t before = 0, after = 0, steps = 0;
-    const uint8_t *hashBefore = nullptr, *hashAfter = nullptr, *at = nullptr, *end = nullptr;
-    bool Open(Part p)
-    {
-        if (p.size < 80 || memcmp(p.data, "BSCP", 4)) return false;
-        memcpy(&before, p.data + 4, 12);
-        hashBefore = p.data + 16;
-        hashAfter = p.data + 48;
-        at = p.data + 80;
-        end = p.data + p.size;
-        return true;
-    }
-    bool Apply(const Bytes& from, Bytes& to) const
-    {
-        const uint8_t* p = at;
-        auto number = [&](uint32_t& v) { if (end - p < 4) return false; memcpy(&v, p, 4); p += 4; return true; };
-        to.clear();
-        to.reserve(after);
-        for (uint32_t i = 0; i < steps; ++i) {
-            if (p >= end) return false;
-            uint32_t a = 0, n = 0;
-            if (*p++ == 0) {
-                if (!number(a) || !number(n) || a > from.size() || n > from.size() - a) return false;
-                to.insert(to.end(), from.begin() + a, from.begin() + a + n);
-            } else {
-                if (!number(n) || n > static_cast<size_t>(end - p)) return false;
-                to.insert(to.end(), p, p + n);
-                p += n;
-            }
-        }
-        return to.size() == after && IsHash(to, hashAfter);
-    }
-};
 
 std::wstring FromRegistry(HKEY root, const wchar_t* key, const wchar_t* name)
 {
@@ -181,9 +93,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
         else if (a == L"--remove") remove = true;
         else if (a == L"--game" && i + 1 < count) game = args[++i];
     }
-    Part mod = Inside(101);
+    Part mod = Inside(nullptr, 101);
     Patch menu;
-    if (!mod.data || !menu.Open(Inside(102))) return Say(L"This file is damaged. Please download it again.", MB_ICONERROR), 2;
+    if (!mod.data || !menu.Open(Inside(nullptr, 102))) return Say(L"This file is damaged. Please download it again.", MB_ICONERROR), 2;
     if (game.empty()) game = FindGame();
     if (!IsGame(game))
         return Say(L"BioShock Remastered was not found.\n\nInstall it from Steam first, then run this again.", MB_ICONERROR), 3;

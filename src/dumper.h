@@ -6,6 +6,7 @@
 #include <cstdint>
 
 void Log(const char* fmt, ...);
+void LogHide(const char* name);  // a friend's name: the log says "friend" instead
 
 // Finds the engine's name and object lists in this process and writes every
 // object to outPath. Only reads game memory. Returns false if a list was not found.

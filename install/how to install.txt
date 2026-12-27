@@ -1,0 +1,38 @@
+BIOSHOCK REMASTERED CO-OP
+
+BEFORE YOU START
+- You and your friend both need BioShock Remastered on Steam.
+- You both need to install this mod, and the same version of it.
+- We recommend not using other mods with it. They can break co-op or crash the game.
+  If you have some, take them out first.
+
+HOW TO INSTALL
+1. Close BioShock.
+2. Unzip this download. You get a folder called "Build".
+3. Open Steam and go to your Library.
+4. Right-click BioShock Remastered, then click Manage > Browse local files.
+   A folder opens. It already has its own "Build" folder in it.
+5. Drag the "Build" folder from the download into that folder.
+   If Windows asks about replacing files, say yes.
+6. Start BioShock from Steam. You should see CO-OP on the main menu, under LOAD GAME.
+
+HOW TO PLAY TOGETHER
+One of you hosts:  CO-OP > START CO-OP, then invite your friend on Steam or tell them the password.
+The other joins:   accept the Steam invite, or CO-OP > JOIN CO-OP and type the password.
+The host then starts a new game or loads a save, and you both go in.
+
+NO CO-OP ON THE MENU?
+Open the game folder again (step 4), then open Build, then Final. The file dinput8.dll has to be
+in there, next to BioshockHD.exe. If it isn't, do step 5 again.
+
+HOW TO UPDATE
+Do the same steps with the new download. Your friend has to update too.
+
+HOW TO REMOVE
+Open the game folder, then Build, then Final, and delete dinput8.dll. That's it.
+The mod doesn't change any of the game's own files.
+The files starting with "bscoop" are from the mod too. Keep the folders bscoop-friends (your
+co-op characters) and bscoop-saves (copies of your saves) if you might play again.
+
+FOUND A BUG?
+Send us the file bscoop.log from that same folder and tell us what happened.

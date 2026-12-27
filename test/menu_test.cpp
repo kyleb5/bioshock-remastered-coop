@@ -78,6 +78,16 @@ static int Behaviour()
     page("paused");
     check(written == "_root.bsGuest=1;_root.bsMate=0;", "and when they are");
     written.clear();
+    MenuSetGuest(false);
+    MenuSetMate(true);
+    check(!MenuSaysMate(), "a friend who comes while the pause menu is up does not change what it says");
+    page("paused");
+    check(written == "_root.bsGuest=0;_root.bsMate=1;" && MenuSaysMate(), "a host with a friend there gets GO TO FRIEND");
+    MenuSetMate(false);
+    check(MenuSaysMate(), "nor does one who leaves");
+    page("paused");
+    check(!MenuSaysMate(), "until it is opened again");
+    written.clear();
     check(MenuNewGame() < 0, "no new game yet");
     MenuGo("continue");
     page("poll0");

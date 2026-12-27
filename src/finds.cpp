@@ -106,6 +106,7 @@ void Diary(uint32_t player, uint32_t diary, uint32_t pickup)
 void Plasmid(uint32_t player, uint32_t cls, uint32_t pickup)
 {
     const int name = NameNumber(cls);
+    BagFound(Word(name).c_str());
     uint32_t has = 0;
     ScriptCall(player, g_call[cHas], Code().Name(name), &has);
     Remove(pickup);
@@ -193,6 +194,7 @@ bool FindsCall(uint32_t function, uint32_t self, uint32_t locals)
         const uint32_t cls = Get(locals);
         const bool diary = IsClass(cls, "QuestLog") && !IsClass(cls, "CraftingFormula");
         // What a script hands out it hands out in both games, and what is bought is one's own.
+        if (IsClass(cls, "Plasmid") && (g_pickup || !PauseWanted())) BagFound(Word(NameNumber(cls)).c_str());
         if ((diary || IsClass(cls, "Plasmid")) && g_pickup) Tell("I" + Path(cls) + "|" + Which(g_pickup));
         else if (IsClass(cls, "ActivePlasmid") && !PauseWanted()) Tell("I" + Path(cls) + "|");
     } else if (which == kHackMachine) {

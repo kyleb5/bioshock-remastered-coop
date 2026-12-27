@@ -2,6 +2,36 @@
 
 Both players need the same version.
 
+## 0.34
+
+- The mod is now a zip that you unpack into the game folder. It no longer changes any of the game's own files.
+- The mod reads and checks the menu with its own code, so that it cannot hang the game while Steam is starting.
+
+## 0.33
+
+- The mod waits for the game's menu however long that takes, which could stop the game from starting on some PCs.
+- If BioShock fails to reach the main menu twice in a row, the next start runs without the mod.
+- **GO TO FRIEND** is shown to the host too. It said INVITE FRIEND before, but moved you to your friend.
+- The log starts fresh each time and no longer holds your friend's Steam name or your Windows user name.
+- Fewer copies of your saves are kept: the first and the 10 newest.
+
+## 0.32
+
+- Credits on the main menu.
+
+## 0.31
+
+- First aid can no longer be used while you are down, and the game's hints are hidden until you are up again.
+
+## 0.30
+
+- Plasmids and tonics the host has bought stay with the host. Characters from before are put right once.
+- Fewer level scripts start at once when beehives burn, the likely cause of a crash.
+- After a failed load, the joining player's game does not save.
+- The words shown while you are being revived no longer cover the subtitles.
+
+0.30 to 0.34 were checked with two copies on one PC and by the automatic tests. Not yet played on two PCs.
+
 ## 0.29
 
 - Travelling is faster when both players pull the lever: the level is no longer loaded twice.

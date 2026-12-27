@@ -3,6 +3,8 @@
 #include <cstdio>
 #include <cstring>
 #include <cstdint>
+#include <share.h>
+#include "../src/logtext.h"
 
 // A miniature fake of the engine's lists, with its own made-up layout.
 struct Entry { int index; int flags; void* next; wchar_t text[32]; };
@@ -76,8 +78,28 @@ static void BuildFakeEngine()
         g_slots[g_objects.num++] = new Obj{&vt, 0, filler, core, object, 0, 0};
 }
 
+static bool Holds(const wchar_t* file, const char* what)
+{
+    FILE* f = _wfsopen(file, L"rb", _SH_DENYNO);
+    if (!f) return false;
+    static char all[1 << 20];
+    size_t n = fread(all, 1, sizeof all - 1, f);
+    fclose(f);
+    all[n] = 0;
+    return strstr(all, what) != nullptr;
+}
+
 int main()
 {
+    // Everything the mod writes is beside its DLL, which is beside this program.
+    wchar_t folder[MAX_PATH];
+    GetModuleFileNameW(nullptr, folder, MAX_PATH);
+    *wcsrchr(folder, L'\\') = 0;
+    SetCurrentDirectoryW(folder);
+    FILE* f = nullptr;
+    DeleteFileW(L"bscoop-last.log");
+    if (_wfopen_s(&f, L"bscoop.log", L"w") == 0) fputs("from the time before", f), fclose(f);
+    WritePrivateProfileStringW(L"start", L"tries", L"1", L".\\bscoop.ini");
     HMODULE dll = LoadLibraryW(L".\\dinput8.dll");
     if (!dll) { printf("load failed: %lu\n", GetLastError()); return 1; }
 
@@ -110,5 +132,17 @@ int main()
     Sleep(500);
     reinterpret_cast<void (*)()>(GetProcAddress(steam, "SteamAPI_RunCallbacks"))();
     Sleep(300);  // give the mod thread time to write its lines
-    return SUCCEEDED(hr) && di ? 0 : 1;
+    int bad = 0;
+    auto check = [&](bool ok, const char* what) { printf("%s  %s\n", ok ? "PASS" : "FAIL", what); bad += !ok; };
+    check(Holds(L"bscoop-last.log", "from the time before") && !Holds(L"bscoop.log", "from the time before") && Holds(L"bscoop.log", "loaded into"),
+          "a new log for each start, and the last one is kept");
+    check(GetFileAttributesW(L"bscoop-cmd.txt") != INVALID_FILE_ATTRIBUTES, "the test commands are not for players");
+    DeleteFileW(L"bscoop-cmd.txt");
+    check(GetPrivateProfileIntW(L"start", L"tries", 0, L".\\bscoop.ini") == 2, "a launch counts as failed until the menu is up");
+    WritePrivateProfileStringW(L"start", L"tries", L"0", L".\\bscoop.ini");
+    LogNames names;
+    names.Home("C:\\Users\\somebody"), names.Friend("Ann"), names.Friend("a");
+    check(names.Clean("saves are in c:\\users\\Somebody\\Documents") == "saves are in %USERPROFILE%\\Documents", "no account name in the log");
+    check(names.Clean("co-op: Ann joined; Annex, a banana") == "co-op: friend joined; Annex, friend banana", "nor a friend's");
+    return SUCCEEDED(hr) && di && !bad ? 0 : 1;
 }

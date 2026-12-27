@@ -20,7 +20,8 @@ void MenuSetSetter(void* setVariable);  // for the test program
 bool MenuHooked();  // the game has set up its menus, and so its drawing
 void MenuHookTick();        // installs the listener once the game has set its own
 void MenuSetGuest(bool guest);
-void MenuSetMate(bool mate);  // a friend is in the game: INVITE FRIEND becomes GO TO FRIEND  // in a friend's game: the pause menu has no SAVE and LOAD
+void MenuSetMate(bool mate);  // a friend is in the game: INVITE FRIEND becomes GO TO FRIEND
+bool MenuSaysMate();          // what the pause menu that is up was told, whatever happened since
 // Has the start screen do something: "continue", "new" and "load" choose its own
 // entries; "fresh0" to "fresh3" start a new game at once on that difficulty.
 void MenuGo(const char* what);

@@ -61,6 +61,7 @@ bool WorldMaySave(const wchar_t* name);
 void WorldBeforeSave(void (*fn)());  // run just before each save the game makes, on its thread
 void WorldBeforeLoad(const wchar_t* name);
 void WorldAfterLoad(const wchar_t* name);
+void WorldLoadFailed(bool wasHosts);  // the player stayed where they were; whether that was the host's world
 bool WorldCommand(const wchar_t* command);  // false: not to be carried out
 void* Detour(uint8_t* target, const uint8_t* expect, size_t size, void* hook);  // the way to the original, or null
 

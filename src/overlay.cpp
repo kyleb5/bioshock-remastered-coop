@@ -693,7 +693,7 @@ void DrawHelp()
         if (h.percent > 0) bar(y + tall + 14 * u, 260, 14, {1, 0.80f, 0.40f});
         return;
     }
-    float y = g_height * 0.76f;
+    float y = g_height * 0.692f;  // between the game's own hints and its subtitles
     bool down = h.kind == HelpSign::Down;
     y += Say(name, kTitleFont, down ? L"YOU ARE DOWN" : h.kind == HelpSign::Helped ? who + L" IS REVIVING YOU" : L"WATCHING " + who, mid, y,
              44 * u, down ? red : kGold) + 10 * u;
@@ -715,7 +715,7 @@ void DrawVersion()
         Say(l, kTextFont, text, right - l.image.w / 2.0f, y, size, c);
     };
     say(version, L"CO-OP version " BSCOOP_VERSION, g_height - 92 * u, 24 * u, kGold);
-    say(by, L"Made Possible By Jyle", g_height - 60 * u, 20 * u, kPaper);
+    say(by, L"Made Possible By Jyle and Sah", g_height - 60 * u, 20 * u, kPaper);
     g_context->VSSetShader(g_vs, nullptr, 0);
     g_context->PSSetShader(g_ps, nullptr, 0);
 }

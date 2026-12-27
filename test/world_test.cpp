@@ -130,12 +130,21 @@ int main()
 
     std::vector<uint8_t> junk(500, 1);
     Check(!WorldAskLoad(junk), "junk from the other side is never loaded");
+    // Copies from before: the first and the ten newest stay, and what is not one is left alone.
+    auto old = [&](int day) { wchar_t n[40]; swprintf_s(n, L"\\200101%02d-120000", day); return backups + n; };
+    CreateDirectoryW(backups.c_str(), nullptr);
+    for (int day = 1; day <= 15; ++day) CreateDirectoryW(old(day).c_str(), nullptr), CopyFileW((saves + L"\\AutoSave_MainGame.bsb").c_str(), (old(day) + L"\\one.bsb").c_str(), FALSE);
+    CopyFileW((saves + L"\\AutoSave_MainGame.bsb").c_str(), (old(3) + L"\\notes.txt").c_str(), FALSE);
+    CreateDirectoryW((backups + L"\\my own copy").c_str(), nullptr);
     Check(WorldBackUp() && WorldAskLoad(content), "a real save is taken");
+    auto kept = [&](const std::wstring& at) { return GetFileAttributesW(at.c_str()) != INVALID_FILE_ATTRIBUTES; };
+    Check(kept(old(1) + L"\\one.bsb") && !kept(old(2)) && !kept(old(6)) && kept(old(7) + L"\\one.bsb") && kept(old(15)), "the first copy and the ten newest stay");
+    Check(kept(old(3) + L"\\notes.txt") && kept(backups + L"\\my own copy"), "nothing that is not such a copy is removed");
     const std::wstring joined = saves + L"\\BsCoopJoin.bsb";
     auto there = [&] { return GetFileAttributesW(joined.c_str()) != INVALID_FILE_ATTRIBUTES; };
     Check(!there() && WorldMaySave(L"mine"), "nothing is in the save folder yet, and saving still works");
     WIN32_FIND_DATAW d;
-    HANDLE find = FindFirstFileW((backups + L"\\2*").c_str(), &d);
+    HANDLE find = FindFirstFileW((backups + L"\\202*").c_str(), &d);
     Check(find != INVALID_HANDLE_VALUE && Read(backups + L"\\" + d.cFileName + L"\\AutoSave_MainGame.bsb") == mine,
           "the player's own saves are backed up first");
     std::wstring copy = backups + L"\\" + d.cFileName;
@@ -181,6 +190,13 @@ int main()
     WorldBeforeLoad(L"AutoSave_MainGame");
     Check(WorldMaySave(L"QuickSave"), "and after loading a save of their own");
     WorldAfterLoad(L"AutoSave_MainGame");
+    WorldBeforeLoad(L"BsCoopJoin"); WorldAfterLoad(L"BsCoopJoin");
+    WorldNews();
+    WorldBeforeLoad(L"Damaged"); WorldAfterLoad(L"Damaged"); WorldLoadFailed(true);
+    Check(WorldIsHosts() && !WorldMaySave(L"AutoSave_MainGame") && WorldNews(), "a save of their own that does not load leaves saving off in the host's world");
+    WorldCommand(L"EnteredMainMenu");
+    WorldBeforeLoad(L"Damaged"); WorldAfterLoad(L"Damaged"); WorldLoadFailed(false);
+    Check(!WorldIsHosts() && WorldMaySave(L"QuickSave"), "but not in a world of their own");
     int files = 0;
     find = FindFirstFileW((saves + L"\\*.bsb").c_str(), &d);
     do ++files; while (FindNextFileW(find, &d));
@@ -225,6 +241,8 @@ int main()
 
     DeleteFileW((copy + L"\\AutoSave_MainGame.bsb").c_str());
     RemoveDirectoryW(copy.c_str());
+    for (int day = 1; day <= 15; ++day) DeleteFileW((old(day) + L"\\one.bsb").c_str()), DeleteFileW((old(day) + L"\\notes.txt").c_str()), RemoveDirectoryW(old(day).c_str());
+    RemoveDirectoryW((backups + L"\\my own copy").c_str());
     RemoveDirectoryW(backups.c_str());
     DeleteFileW((saves + L"\\AutoSave_MainGame.bsb").c_str());
     RemoveDirectoryW(saves.c_str());

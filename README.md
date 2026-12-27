@@ -7,8 +7,8 @@
 An unofficial two-player online co-op mod for **BioShock Remastered** (PC, Steam).
 One player hosts from the main menu, the other joins with a password or a Steam invite, and you play the story together.
 
-> **Work in progress, version 0.29.** Two players on two PCs have played with earlier versions, up to 0.28, from the
-> opening levels to Olympus Heights. 0.29 has only been tried with two copies on one PC. Expect bugs, and keep a copy of
+> **Work in progress, version 0.34.** Two players on two PCs have played with earlier versions, up to 0.28, from the
+> opening levels to Olympus Heights. 0.34 has only been tried with two copies on one PC. Expect bugs, and keep a copy of
 > your saves.
 
 ## What it does
@@ -44,7 +44,7 @@ One player hosts from the main menu, the other joins with a password or a Steam 
 ## Quick start
 
 1. Both players own BioShock Remastered on Steam and [install the same version](docs/installing.md) of the mod.
-   There is no download here yet, so the installer has to be built first.
+   The download will be on Nexus Mods. You can also [build it yourself](docs/building.md).
 2. One player chooses **CO-OP > START CO-OP** on the main menu. The co-op lobby opens and shows the
    password, which can be changed there.
 3. The other accepts the Steam invite, or chooses **CO-OP > JOIN CO-OP** and types the password.
@@ -78,7 +78,7 @@ One player hosts from the main menu, the other joins with a password or a Steam 
 
 **For developers**
 
-- [Building](docs/building.md): building the mod and its installer, running the tests
+- [Building](docs/building.md): building the mod, running the tests
 - [How it works](docs/how-it-works.md): how two separate games are kept in step
 
 ## Legal

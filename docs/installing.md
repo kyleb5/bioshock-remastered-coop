@@ -8,24 +8,26 @@
 
 ## Install
 
-There is no download on this page yet. [Build the installer](building.md) once and use the same file on both PCs.
-
 1. Close BioShock.
-2. Run `BioShock Co-op.exe`. It finds the game through Steam by itself.
-3. Start BioShock from Steam. The main menu now has a **CO-OP** entry.
+2. Unzip the download. You get a folder called `Build`.
+3. In your Steam library, right-click BioShock Remastered, then **Manage > Browse local files**. A folder opens.
+4. Drag the `Build` folder from the download into that folder. If Windows asks about replacing files, say yes.
+5. Start BioShock from Steam. **CO-OP** is on the main menu, under LOAD GAME.
 
-The installer is not signed, so Windows may warn about it. If it says that Windows did not allow the change, close the
-game and Steam, then right-click the file and choose *Run as administrator*.
+You can also [build it yourself](building.md).
 
 ## Update
 
-Run the newer installer on both PCs and choose **Yes**.
+Do the same with the new download, on both PCs.
 
 ## Remove
 
-Run the installer again and choose **No**. It takes the mod out, puts the original menu file back and leaves your saves alone.
-The folders and the log in the table below stay; delete them if you do not want them. `bscoop-saves` holds copies
-of your own saves, so look there before you delete it.
+Delete `dinput8.dll` from `Build\Final` in the game folder. The game's own files are not changed.
+The files in the table below stay; delete them if you do not want them. `bscoop-saves` holds copies of your own saves, so
+look there before you delete it.
+
+If you installed 0.33 or older with the installer, your menu file was changed. To put it back, use Steam: BioShock Remastered >
+Properties > Installed Files > Verify.
 
 ## What is on your PC
 
@@ -35,23 +37,20 @@ Everything is inside the BioShock Remastered folder.
 |---|---|
 | `Build\Final\dinput8.dll` | the mod |
 | `Build\Final\bscoop.ini` | settings, with your co-op **password in plain text**. Do not share this file. |
-| `Build\Final\bscoop.log` | what the mod did, for finding problems. It contains your friend's Steam name. |
-| `Build\Final\bscoop-saves\` | copies of your own saves, made before you join a friend |
+| `Build\Final\bscoop.log` | what the mod did, for finding problems. `bscoop-last.log` is from the time before. |
+| `Build\Final\bscoop-menu.swf` | the mod's copy of the game's menu, with the co-op entries added |
+| `Build\Final\bscoop-saves\` | copies of your own saves, made before you join a friend: the first and the 10 newest |
 | `Build\Final\bscoop-friends\` | what your character carries in each friend's game |
-| `ContentBaked\pc\FlashMovies\pausePC.swf` | the game's menu file, with the co-op entries added |
-| `ContentBaked\pc\FlashMovies\pausePC.swf.bscoop-original` | your untouched menu file |
-
-If Steam verifies or updates the game, the CO-OP entry can disappear. Run the installer again.
 
 ## Using other mods
 
-Best played without other mods, except ones that only change looks or sound. No other mod has been tested with this one.
+We recommend not using other mods with it. They can break co-op or crash the game, and none has been tested with this one.
 
 | Kind of mod | With co-op |
 |---|---|
 | Textures, ReShade, sound | Probably fine, and you do not both need the same ones. New textures for splicers can make your friend's face look wrong. |
-| Menu mods that change `pausePC.swf` | Do not work. The installer only accepts the game's original menu file. |
-| Mods that load through `dinput8.dll` | Do not work. The installer sets the other file aside as `dinput8.dll.before-bscoop` and puts it back when you remove this mod. |
+| Menu mods that change `pausePC.swf` | The other mod's menu is left alone, and co-op gets a button of its own on the screen instead. Not tested. |
+| Mods that load through `dinput8.dll` | Do not work. There can be only one `dinput8.dll`. |
 | Gameplay: enemies, weapons, plasmids, difficulty, levels, randomizers | Avoid them. |
 
 Each player's game runs its own full copy of the level. If the two copies differ, enemies can be missing, doors can lock one

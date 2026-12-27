@@ -79,6 +79,8 @@ uint32_t g_statClass = 0, g_pistol = 0;  // classes
 
 std::wstring g_folder;         // the mod's own thread from here on
 Bag g_kept;
+std::mutex g_sharedLock;       // its own: handing things over holds the other one, and may set off a find
+std::set<std::string, AnyCase> g_shared;  // plasmids and tonics found together, under g_sharedLock; bought ones are not in here
 Absent g_missing;  // things, guns and plasmids this level does not know
 std::vector<std::string> g_absent;  // bonuses this level cannot give; they stay in the file for the next one
 std::string g_written;
@@ -438,7 +440,7 @@ bool FindApply()
 }
 
 // Turns what was kept into this game's numbers and objects. Slow: the mod's own thread.
-void OrderProgress(const Bag& kept, const Bag& now, Orders& o)
+void OrderProgress(const Bag& kept, const Bag& now, const std::vector<std::string>& bought, Orders& o)
 {
     std::map<std::string, int, AnyCase> number;
     number["ModEffectSpecification"];
@@ -466,7 +468,7 @@ void OrderProgress(const Bag& kept, const Bag& now, Orders& o)
     if (!kept.inHand.empty()) o.inHand = FindObject("Class", kept.inHand.c_str());
     auto has = [](const Bag& b, const std::string& p) { return std::any_of(b.plasmids.begin(), b.plasmids.end(), [&](const std::string& q) { return !_stricmp(p.c_str(), q.c_str()); }); };
     for (auto& p : now.plasmids)
-        if (of(p) && !has(kept, p) && std::any_of(kept.plasmids.begin(), kept.plasmids.end(), [&](const std::string& k) { return OlderPlasmid(p, k) || OlderPlasmid(k, p); }))
+        if (of(p) && !has(kept, p) && (Among(bought, p) || std::any_of(kept.plasmids.begin(), kept.plasmids.end(), [&](const std::string& k) { return OlderPlasmid(p, k) || OlderPlasmid(k, p); })))
             o.others.push_back(of(p));
 
     std::map<int, uint32_t> objects;
@@ -493,6 +495,11 @@ void OrderProgress(const Bag& kept, const Bag& now, Orders& o)
 void BagFolder(const wchar_t* folder) { g_folder = folder; }
 void BagArrived(bool fresh, bool sameTrip) { g_newGame = fresh, g_sameTrip = sameTrip, g_arrived = true; }
 void BagSoon() { g_soon = true; }
+void BagFound(const char* plasmid)
+{
+    std::lock_guard<std::mutex> hold(g_sharedLock);
+    g_shared.insert(plasmid);
+}
 
 const char* BagPrepare(uint64_t now, bool inside, uint64_t host, const char* level)
 {
@@ -554,6 +561,7 @@ const char* BagPrepare(uint64_t now, bool inside, uint64_t host, const char* lev
         if (g_inHand) PathText(g_inHand, path, sizeof path), bag.inHand = path;
     }
     bag.map.assign(level, strcspn(level, "."));
+    bag.own = true;
     // A host's level was read and nobody has said so yet: what is carried now is the
     // host's, and must not be written down as this player's.
     if (!g_arrived && reads != WorldJoinReads()) {
@@ -583,6 +591,19 @@ const char* BagPrepare(uint64_t now, bool inside, uint64_t host, const char* lev
             const std::wstring old = File(host, bag.map);  // of another playthrough, it seems: set aside, not lost
             if (CopyFileW(old.c_str(), (old + L".before").c_str(), FALSE)) Log("bag: what was kept in this level before is set aside");
         } else {
+            const std::vector<std::string> given = trip ? std::vector<std::string>() : NeverPaidFor(kept, bag);
+            if (!given.empty()) {  // the file as it was stays next to it
+                std::wstring old = File(host, kept.map);
+                CopyFileW(old.c_str(), (old + L".before-0.30").c_str(), TRUE);
+                kept.plasmids.erase(std::remove_if(kept.plasmids.begin(), kept.plasmids.end(), [&](const std::string& p) { return Among(given, p); }), kept.plasmids.end());
+            }
+            std::vector<std::string> bought;
+            {
+                std::lock_guard<std::mutex> hold(g_sharedLock);
+                bought = HostBought(kept, bag, trip, g_shared);
+            }
+            for (auto& p : bought) Log("bag: %s was bought by the host%s", p.c_str(), Among(given, p) ? " and kept from an older version; taken back" : "");
+            kept.own = true;
             Orders o;
             o.want = kept;
             g_kept = kept;
@@ -608,7 +629,7 @@ const char* BagPrepare(uint64_t now, bool inside, uint64_t host, const char* lev
                 if (number > 0) o.plasmids.push_back(number);
                 else g_missing.plasmids.push_back(p);
             }
-            if (kept.progress) OrderProgress(kept, bag, o);
+            if (kept.progress) OrderProgress(kept, bag, bought, o);
             Log("bag: giving back what was carried last time: %u changes, $%d, health %.0f, EVE %.0f", static_cast<unsigned>(o.weapons.size() + o.things.size() + o.plasmids.size()),
                 kept.credits, kept.health, kept.eve);
             if (kept.progress) Log("bag: and %u upgrades, %u bonuses, %u research tracks", static_cast<unsigned>(o.upgrades.size()), static_cast<unsigned>(o.bonuses.size()), static_cast<unsigned>(o.research.size()));
@@ -619,7 +640,8 @@ const char* BagPrepare(uint64_t now, bool inside, uint64_t host, const char* lev
             g_do = true;
             g_tries = 0;
             next = now + 3000;
-            return trip ? nullptr : "You have your own things from last time.";
+            return trip ? nullptr : given.empty() ? "You have your own things from last time."
+                                 : "You have your own things. What your friend's ADAM had paid for was taken back.";
         }
     }
     LootEmptied(bag.emptied);

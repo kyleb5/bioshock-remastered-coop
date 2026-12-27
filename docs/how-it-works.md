@@ -52,8 +52,9 @@ their own PC, one for each host, and swaps it in after loading.
 
 ## The menu
 
-The entries are added to the game's own `pausePC.swf`. The installer holds only the steps to change the file on the
-player's PC, never the file itself, checks that it is the version it knows, and keeps the original next to it.
+The mod carries only the steps that turn the game's own menu file, `pausePC.swf`, into one with the co-op entries, never the
+file itself. The first time, it checks that the player's file is the version it knows and makes the changed copy next to
+the mod. When the game opens its menu file, the mod gives it that copy. The game's own file stays as it is.
 
 ## When something fails
 
@@ -85,6 +86,7 @@ inside a feature are caught where possible, so that the feature stops and not th
 | `bag`, `loot` | what the joining player carries, and their own loot |
 | `overlay`, `rooms`, `gameart`, `friendtag` | names, arrows, notices, the lobby and the friend list |
 | `menu` | the co-op entries in the game's menu |
+| `ownmenu`, `menupatch` | make the menu copy and give it to the game |
 | `testbot` | test build only |
 
 The rules in `foes.h`, `downed.h`, `story.h`, `things.h`, `carry.h`, `bag.h` and `joinflow.h` do not touch the game, so the tests

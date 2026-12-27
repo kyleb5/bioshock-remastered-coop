@@ -10,7 +10,7 @@
 namespace {
 using Handler = void(__cdecl*)(void* movie, const char* command, const char* args, void* user);
 std::atomic<Handler> g_game{nullptr};
-std::atomic<bool> g_works{false}, g_guest{false}, g_mate{false};
+std::atomic<bool> g_works{false}, g_guest{false}, g_mate{false}, g_saidMate{false};
 std::atomic<ULONGLONG> g_polled{0}, g_startScreen{0};
 std::mutex g_goLock;
 std::string g_go;                    // for the menu to do next
@@ -74,7 +74,8 @@ void Page(void* movie, const char* args)
         Log("menu: the game loaded the CO-OP menu");
     } else if (strcmp(args, "paused") == 0) {
         SetText(movie, "_root.bsGuest", g_guest ? "1" : "0");  // the screen arranges itself by it next
-        SetText(movie, "_root.bsMate", g_mate ? "1" : "0");
+        g_saidMate = g_mate.load();
+        SetText(movie, "_root.bsMate", g_saidMate ? "1" : "0");
     }
 }
 
@@ -199,6 +200,7 @@ bool MenuStartScreen() { return GetTickCount64() - g_startScreen < 1000; }
 int MenuNewGame() { return g_newGame.exchange(0) - 1; }
 void MenuSetGuest(bool guest) { g_guest = guest; }
 void MenuSetMate(bool mate) { g_mate = mate; }
+bool MenuSaysMate() { return g_saidMate; }
 void MenuSetPage(const MenuPage& page) { g_page = page; }
 void MenuSetSetter(void* setVariable) { g_setVariable = setVariable; }
 bool MenuOnMain() { return g_onMain && !g_legal; }

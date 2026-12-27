@@ -56,6 +56,7 @@ void DownedFrame(float seconds, bool inSight);  // inSight: nothing between the 
 bool DownedUse(uint32_t function);  // game thread, as each script function starts; true: skip it
 bool DownedMayHelp();               // the friend is down and within reach
 void DownedGetUp();                                        // game thread
+void DownedHints(bool quiet);     // game thread: the game shows none of its hints, or does again
 void DownedMove(uint32_t function, uint32_t controller);   // game thread, as each script function starts
 void DownedOff();                 // game thread: switched off after faults
 void DownedHolding(uint8_t weapon);
@@ -66,6 +67,7 @@ bool DownedBack();                                         // once: this player 
 
 // What a friend carries in the host's game, kept for the next time; see bag.h.
 void BagFolder(const wchar_t* folder);
+void BagFound(const char* plasmid);  // found by either player, so it is for both; game thread
 void BagSoon();  // write down what is carried right now rather than in a few seconds
 void BagArrived(bool fresh = false, bool sameTrip = false);  // sameTrip: came here from another level together.  // fresh: a new game, so nothing from before comes back. Otherwise just loaded the host's world, with the host's things in it
 const char* BagPrepare(uint64_t now, bool inside, uint64_t host, const char* level);  // something to tell the player, or null

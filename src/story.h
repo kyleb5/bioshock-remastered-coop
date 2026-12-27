@@ -34,6 +34,25 @@ inline Cause CauseOf(const char* message)
 // One start, and what set it off: "RA=ButtonLift02\n".
 struct Start { uint64_t id; std::string why; };
 
+// A burning beehive says it is damaged on every frame, and every hive for itself: a script
+// that answers each time was started 200 times a second, and the game crashed. Often enough
+// for one swarm after another, and no more.
+class Throttle {
+public:
+    static bool Wild(const char* label) { return !_strnicmp(label, "DamagedHive", 11); }
+    bool May(uint64_t script, uint64_t now)
+    {
+        uint64_t& at = at_[script];
+        if (at && now - at < 250) return false;
+        at = now;
+        return true;
+    }
+    void Forget() { at_.clear(); }
+
+private:
+    std::map<uint64_t, uint64_t> at_;
+};
+
 class StoryBook {
 public:
     // A script is starting here by itself. False: it has already run here for

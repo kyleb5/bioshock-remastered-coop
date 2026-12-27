@@ -11,6 +11,7 @@
 #include <string>
 #include <vector>
 
+void LogHide(const char*) {}
 void Log(const char* fmt, ...)
 {
     va_list a;
