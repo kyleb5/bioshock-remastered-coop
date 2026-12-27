@@ -1,26 +1,42 @@
 # How it works
 
 BioShock has no multiplayer to build on. So each player's game runs its own full copy of the level, and the mod keeps the
-two in step by sending what happens. The host's game is the reference.
+two in step by sending what happens.
 
-The mod is a `dinput8.dll` that the game loads by itself. It finds the game's objects and script functions in memory
-by name, and draws its own signs with Direct3D 11. The players are connected through Steam's peer-to-peer network.
+```mermaid
+flowchart LR
+    A["Host's game<br/>full copy of the level"] <--> B["Mod<br/>dinput8.dll"]
+    B <-->|"Steam peer-to-peer<br/>what happens, not the picture"| C["Mod<br/>dinput8.dll"]
+    C <--> D["Friend's game<br/>full copy of the level"]
+```
 
-| Part | What it does |
+The game loads a file named `dinput8.dll` from its own folder by itself. The mod uses that name, passes the real
+DirectInput calls on to Windows, and starts next to the game. It finds the game's objects and script functions in memory by name,
+and draws its own signs with Direct3D 11.
+
+## Joining
+
+1. The joining player finds the host's Steam lobby by the password, or enters it through an invite.
+2. The two games compare versions, and the host checks the password. The password itself is never sent, only a value
+   worked out from it. An invited friend does not need it.
+3. The host's game makes a save of the level and sends it over in pieces.
+4. The joining player's own saves are copied to a safe place, and the received level is loaded.
+5. They are placed next to the host and given back what they carried the last time.
+
+## Who decides
+
+Sending everything is not enough: when the two games disagree, one has to be right.
+
+| What | Which game counts |
 |---|---|
-| `session`, `steamlink`, `locallink` | the connection, the password check and the version check |
-| `world` | gives the joining player a copy of the host's world, and protects their own saves |
-| `ghost`, `rig`, `motion` | the friend's body and its movements |
-| `foes` | pairs up the enemies of the two games; places, health, deaths, alarms and hacked robots |
-| `story` | starts story scripts in both games once, and keeps ways open until both players are through |
-| `things` | doors, breakable things and things that can be moved |
-| `travel` | takes both players to another level |
-| `carry` | what a player holds and throws with Telekinesis |
-| `finds` | diaries, plasmids, hacked machines and safes |
-| `downed` | going down, being helped up, watching the friend |
-| `bag`, `loot` | what the joining player carries, and their own loot |
-| `overlay`, `gameart`, `rooms` | names, arrows, notices, the lobby and the friend list |
-| `menu` | the CO-OP entries in the game's own menu |
+| An enemy's health | the host's |
+| Where an enemy stands | the game of the player it is fighting |
+| A player's place, health and actions | their own |
+| A Little Sister | whoever chooses first |
+| A story step | the first game to reach it; the other starts the same script |
+| Where a loose thing came to rest | the game it was moved in; the host's if both moved it |
+| Something held with Telekinesis | the game of the player holding it. The copy in the other game does no harm. |
+| Loot, money, ammo | each player's own; not sent |
 
 ## Ways that shut
 
@@ -28,7 +44,44 @@ Many level scripts shut a door behind the player who sets them off. With two pla
 When the friend set the script off, the mod holds back the part that shuts the way until this player has set off
 the same script too.
 
+## Keeping the joining player's things
+
+The loaded level contains the host's belongings, not the friend's. The mod keeps a list of what the friend carries on
+their own PC, one for each host, and swaps it in after loading.
+
 ## The menu
 
 The entries are added to the game's own `pausePC.swf`. The installer holds only the steps to change the file on the
 player's PC, never the file itself, checks that it is the version it knows, and keeps the original next to it.
+
+## When something fails
+
+The mod compares the parts of the game it depends on with what it expects, and switches a feature off if they differ. Errors
+inside a feature are caught where possible, so that the feature stops and not the game. Both are written to `bscoop.log`.
+
+## The source
+
+| Files in `src` | What they do |
+|---|---|
+| `dinput8_proxy` | loading, settings and the log |
+| `coop` | ties the parts together on every frame |
+| `session` | messages, version and password check, sending the level |
+| `lobby`, `steamlink`, `locallink` | Steam, and a stand-in for tests on one PC |
+| `joinflow` | the steps and errors of joining |
+| `world` | makes and loads the shared level, and protects saves |
+| `dumper`, `script` | find the game's objects and call its functions |
+| `ghost`, `rig`, `motion`, `friendface` | the friend's body, movements and face |
+| `foes` | enemies, hacked robots, alarms, thrown bombs |
+| `story` | story scripts, and keeping ways open |
+| `things` | doors, breakable and movable things |
+| `carry` | what is held and thrown with Telekinesis |
+| `finds` | diaries, plasmids, hacked machines and safes |
+| `travel` | going to another level together |
+| `downed` | going down, being helped up, watching |
+| `bag`, `loot` | what the joining player carries, and their own loot |
+| `overlay`, `rooms`, `gameart`, `friendtag` | names, arrows, notices, the lobby and the friend list |
+| `menu` | the co-op entries in the game's menu |
+| `testbot` | test build only |
+
+The rules in `foes.h`, `downed.h`, `story.h`, `things.h`, `carry.h`, `bag.h` and `joinflow.h` do not touch the game, so the tests
+can run them on their own.

@@ -20,13 +20,40 @@ One player hosts from the main menu, the other joins with a password or a Steam 
 - **Pausing** only stops the world when both of you pause.
 - **The joining player's own saves are never written to.**
 
+## Quick start
+
+1. Both players own BioShock Remastered on Steam and [install the same version](docs/installing.md) of the mod.
+   There is no download here yet, so the installer has to be built first.
+2. One player chooses **CO-OP > START CO-OP** on the main menu, sets a password and starts hosting.
+3. The other accepts the Steam invite, or chooses **CO-OP > JOIN CO-OP** and types the password.
+4. The host starts a new game or loads a save, and you go in together.
+
+## Questions
+
+**Can more than two play?** No, only two.
+
+**Does it work with the original BioShock or BioShock 2?** No, only BioShock Remastered.
+
+**Do we need a server or open ports?** No, it connects through Steam.
+
+**Whose save do we use?** The host's. The joining player keeps their own character for each host.
+
+**Can we play different versions of the mod?** No, the games refuse to connect.
+
 ## Documentation
 
-- [Playing](docs/playing.md): hosting, joining, what is shared, common problems
-- [Building](docs/building.md): building the mod and its installer, running the tests
-- [How it works](docs/how-it-works.md): how two separate games are kept in step
+**For players**
+
+- [Installing, updating and removing](docs/installing.md)
+- [Playing](docs/playing.md): hosting, joining, what is shared, going down, saves
+- [Troubleshooting](docs/troubleshooting.md): error codes, and how to report a bug
 - [Known problems](docs/known-problems.md)
 - [Changes](CHANGELOG.md)
+
+**For developers**
+
+- [Building](docs/building.md): building the mod and its installer, running the tests
+- [How it works](docs/how-it-works.md): how two separate games are kept in step
 
 ## Legal
 

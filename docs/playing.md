@@ -1,19 +1,23 @@
 # Playing
 
-## What you need
+[Install the mod](installing.md) on both PCs first. The host is the one whose world and save you play in.
 
-- BioShock Remastered from Steam, on both PCs
-- The same version of the mod on both PCs. The version is at the bottom right of the main menu.
+## Host a game
 
-There is no download yet: [build the installer](building.md) first, close the game, run it, and start BioShock from Steam.
-To update the mod or remove it, run the installer again.
+1. On the main menu choose **CO-OP**, then **START CO-OP**.
+2. Choose a password, then **START HOSTING**. The co-op lobby opens.
+3. Choose **INVITE A FRIEND** and pick a Steam friend, or tell them the password shown in the lobby.
+4. When they are in, choose **NEW GAME**, **CONTINUE** or **LOAD GAME**.
 
-## Hosting and joining
+You can also start alone. A friend can join while you are playing, and appears next to you. In the pause menu,
+**INVITE FRIEND** invites someone later.
 
-- **Host:** choose CO-OP on the main menu, then start hosting. A lobby opens where you can invite a Steam friend, or tell
-  them the password. Then start a new game, continue or load a save.
-- **Join:** accept the Steam invite, or choose CO-OP, then join, and type the host's password.
-- A friend can also join while the host is already playing. They appear next to the host.
+## Join a game
+
+- **With an invite:** accept it in Steam.
+- **With a password:** choose **CO-OP**, then **JOIN CO-OP**, type the host's password and choose **CONNECT**.
+
+The host's level is sent to you, which can take a moment. If the host has not started yet, you wait in the lobby.
 
 ## What is shared
 
@@ -25,26 +29,30 @@ To update the mod or remove it, run the installer again.
 | Plasmids and tonics found lying around | Plasmids and tonics bought with ADAM |
 | Hacked machines and opened safes | Loot, also from bodies and safes |
 | Rescue or harvest for each Little Sister: the first choice counts | |
-| Travel to another level | |
+| Travel to another level: one lever takes both of you | |
 
-## Menus and getting separated
+## Finding each other
 
-The world goes on while only one of you has a menu, shop or hacking game open, but nothing hurts that player meanwhile.
-If something keeps you apart, choose GO TO FRIEND in the pause menu.
+Your friend's name, health and EVE are above their head while you can see them. When they are out of view, an arrow
+points the way and shows the distance in metres. If something keeps you apart, choose **GO TO FRIEND** in the pause menu.
+
+## Pausing and menus
+
+The world stops only when **both** of you pause. While just one of you has a menu, shop, hacking game or message
+open, the world goes on, but nothing hurts that player.
 
 ## Going down
 
-Without health you go down instead of dying. Your friend holds the use key next to you to help you up. If nobody
-comes, you watch your friend for a while and then return.
+1. Without health you fall down and have 40 seconds.
+2. Your friend stands close, looks at you and **holds the use key for 5 seconds**. The 40 seconds wait meanwhile.
+   Letting go starts the 5 seconds again.
+3. If nobody comes, you watch your friend for 15 seconds, then return next to them.
+4. If you are both down, you both get up again after a few seconds.
 
 ## Saves
 
-Only the host can save and load. The joining player's own saves are not changed; what their character has in the
-shared game is kept separately and given back when they rejoin.
+- **Only the host can save and load.** When the host loads a save, the friend comes along.
+- The joining player's own saves are never written to. They are also copied to `bscoop-saves` before joining.
+- What the joining player's character carries is kept on their own PC, separately for each host, and given back when they rejoin.
 
-## If something is wrong
-
-- **It does not connect:** check that both of you have the same version, and that Steam is online.
-- **No invite window from Steam:** switch on the Steam overlay and start the game from Steam.
-- **Anything else:** the mod writes `bscoop.log` next to the game's program, in `Build/Final`. It can contain player
-  names, so read it before you share it.
+Something not working? See [Troubleshooting](troubleshooting.md).

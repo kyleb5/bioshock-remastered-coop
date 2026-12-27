@@ -29,6 +29,14 @@ You need Windows, the Visual Studio 2022 Build Tools (C++ for desktop, x86), Pyt
 The version is in `src/version.h`. Raise it whenever the messages between the two games change: players with different
 versions cannot connect.
 
+## What to rebuild
+
+| After changing | Run |
+|---|---|
+| anything in `src` | `build.bat dinput8`, then `build.bat setup` |
+| `tools\add_menu.py` or `tools\coop_page.py` | step 2 above, then `build.bat setup` |
+| `install\setup.cpp` | `build.bat setup` |
+
 ## Tests
 
 `build.bat` without a name builds the mod and all tests. The tests are the `out\*_test.exe` programs and run without

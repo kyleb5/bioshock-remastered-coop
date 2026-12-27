@@ -1,0 +1,54 @@
+# Troubleshooting
+
+## First checks
+
+1. The version at the bottom right of the main menu is the same on both PCs.
+2. Steam is running and online on both PCs, and you started BioShock from Steam.
+3. Restart BioShock on both PCs and try once more.
+
+## Error codes when joining
+
+The joining screen shows a code such as `BC-02`. A number after it, as in `BC-06-5`, is Steam's own.
+
+| Code | Meaning | What to do |
+|---|---|---|
+| BC-01 | No game found | Check the password, and that your friend is hosting. |
+| BC-02 | Wrong password | Type it again. |
+| BC-03 | Different mod versions | Install the same version on both PCs. |
+| BC-04 | The game is full | Only two can play. |
+| BC-05 | That game has closed | Ask the host to host again and send a new invite. |
+| BC-06 | Steam did not let you in | Ask for a new invite, or use the password. |
+| BC-07 | Steam is not available | Check that Steam is running and online. |
+| BC-08 | Steam did not answer | Try again in a moment. |
+| BC-09 | Failed to connect | The host's game did not answer. Both check the internet. |
+| BC-10 | The host left | They stopped hosting before you got in. |
+| BC-11 | Connection lost | Try again. |
+| BC-12 | The level arrived damaged | Try again. |
+| BC-13 | The host's game could not share its level | The host walks somewhere quiet; then try again. |
+| BC-14 | Your saves could not be backed up | Nothing was changed. Check your free disk space. |
+| BC-15 | The level did not load | Go to the main menu and join again. |
+| BC-16 | This game version is not supported | The mod was made for a different update of the game. |
+
+## Other problems
+
+| Problem | What to do |
+|---|---|
+| No CO-OP entry on the main menu | Run the installer again. Steam may have restored the menu file. |
+| "Your game's menu file is not the version this mod knows" | In Steam: BioShock Remastered > Properties > Installed Files > Verify. Then run the installer again. |
+| Steam's invite window does not open | Switch on the Steam overlay and start the game from Steam. |
+| A door or wall keeps you from your friend | **GO TO FRIEND** in the pause menu. |
+| An enemy, or your friend, looks wrong on one screen | Note the time and what you saw, then report it as below. |
+
+## Reporting a bug
+
+Open an [issue](https://github.com/kyleb5/bioshock-remastered-coop/issues) with:
+
+- the mod version, and who hosted
+- the level, and what each of you saw
+- the time it happened, as exactly as you can
+- `bscoop.log` from **both** PCs, from the game's `Build\Final` folder. Copy it **before you start BioShock again**.
+
+Read the log before you post it: it contains your friend's Steam name. Never post `bscoop.ini`, which
+contains your password.
+
+Look at [Known problems](known-problems.md) first.
