@@ -50,9 +50,13 @@ extern "C" BOOL BsTrackNow()
 
 // Test hooks for the hidden-window UI test.
 extern "C" BOOL BsOverlayStart(const wchar_t* ini) { return OverlayStart(ini); }
+extern "C" void BsOverlayVersion(BOOL show) { OverlayShowVersion(show != FALSE); }
 extern "C" void BsOverlayShow(BOOL show) { OverlayShowButton(show != FALSE); }
 extern "C" void BsOverlayTag(bool (*source)(FriendTag&)) { OverlaySetTagSource(source); }
 extern "C" void BsOverlayJoin(const JoinScreen* s) { OverlaySetJoin(*s); }
+extern "C" void BsOverlayLobby(const LobbyScreen* s) { OverlaySetLobby(*s); }
+extern "C" void BsOverlayFriends(const FriendsScreen* s) { OverlaySetFriends(*s); }
+extern "C" void BsOverlayPicture(uint64_t id, int w, int h, const uint32_t* px) { OverlaySetPicture(id, w, h, {px, px + w * h}); }
 extern "C" void BsOverlayHelp(const HelpSign* s) { OverlaySetHelp(*s); }
 extern "C" void BsOverlayNotice(const char* text) { OverlayNotice(text); }
 extern "C" const char* BsOverlayCommand() { return OverlayTakeCommand(); }
@@ -149,7 +153,11 @@ static DWORD WINAPI ModThread(LPVOID)
     bool menuWorks = GetPrivateProfileIntW(L"menu", L"page", 0, settings) != 0;
     MenuSetPage({OverlayMenuChoose, OverlayMenuText});
     bool watching = false, coopReady = false, overlayTried = false;
-    ULONGLONG overlayAt = GetTickCount64() + 5000;
+    // Drawing may only be hooked once the game has set up its own: before that,
+    // Steam's overlay and this one end up calling each other until the game dies.
+    // How long that takes differs per PC, so the game's menu system is the sign.
+    const ULONGLONG overlayFirst = GetTickCount64() + 5000, overlayLast = GetTickCount64() + 60000;
+    ULONGLONG menuSeen = 0;
     ULONGLONG coopAt = GetTickCount64() + 10000;  // after the game has started Steam
     bool dumpDown = false, lobbyDown = false;
     ULONGLONG nextTrack = GetTickCount64() + 10000;  // let the engine start
@@ -158,6 +166,7 @@ static DWORD WINAPI ModThread(LPVOID)
         if (GetTickCount64() >= nextTrack) {
             bool onMenu = BsTrackNow() == FALSE;  // menu, not in a level
             OverlayShowButton(onMenu && !menuWorks);
+            OverlayShowVersion(onMenu && MenuOnMain());
             nextTrack = GetTickCount64() + 1000;
         }
         if (Pressed(VK_F10, dumpDown)) {
@@ -178,7 +187,9 @@ static DWORD WINAPI ModThread(LPVOID)
             coopReady = true;
             CoopInit();
         }
-        if (!overlayTried && GetTickCount64() >= overlayAt) {
+        if (!menuSeen && MenuHooked()) menuSeen = GetTickCount64();
+        if (!overlayTried && GetTickCount64() >= overlayFirst &&
+            ((menuSeen && GetTickCount64() - menuSeen >= 3000) || GetTickCount64() >= overlayLast)) {
             overlayTried = true;
             wchar_t ini[MAX_PATH];
             if (BesideDll(L"bscoop.ini", ini)) OverlayStart(ini);

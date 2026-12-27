@@ -1,5 +1,5 @@
 # Runs the installer on a stand-in game folder; the real game is only read.
-R="E:/SteamLibrary/steamapps/common/BioShock Remastered/ContentBaked/pc/FlashMovies/pausePC.swf"
+R="C:/Program Files (x86)/Steam/steamapps/common/BioShock Remastered/ContentBaked/pc/FlashMovies/pausePC.swf"
 T="$TEMP/bscoop-setup-test"; rm -rf "$T"; mkdir -p "$T/Build/Final" "$T/ContentBaked/pc/FlashMovies"; bad=0
 S="$T/ContentBaked/pc/FlashMovies/pausePC.swf"; B="$T/Build/Final"; X="$PWD/out/BioShock Co-op.exe"; W=$(cygpath -w "$T")
 ok() { if [ "$1" = "$2" ]; then echo "ok    $3"; else echo "FAIL  $3 ($1, wanted $2)"; bad=$((bad+1)); fi; }

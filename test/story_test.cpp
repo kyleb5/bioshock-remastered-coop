@@ -6,10 +6,11 @@ static int failures = 0;
 static void Check(bool ok, const char* what) { printf("%s  %s\n", ok ? "PASS" : "FAIL", what); failures += !ok; }
 
 struct Side { StoryBook book; std::map<uint64_t, int> runs; };
-static void Set(Side& s, uint64_t id, uint64_t now) { if (s.book.Starts(id, now)) ++s.runs[id]; }
+static Cause g_cause = Cause::kPlace;
+static void Set(Side& s, uint64_t id, uint64_t now) { if (s.book.Starts(id, now, g_cause)) ++s.runs[id], s.book.Tell(id); }
 static void Pass(Side& from, Side& to, uint64_t now)
 {
-    for (uint64_t id : from.book.TakeNews(100)) if (to.book.Heard(id, now)) ++to.runs[id];
+    for (const Start& n : from.book.TakeNews(100)) if (to.book.Heard(n.id, now, g_cause)) ++to.runs[n.id];
 }
 
 int main()
@@ -39,7 +40,50 @@ int main()
     Set(a, 10, 62);
     a.book.Unsent(lost);
     auto again = a.book.TakeNews(100);
-    Check(again.size() == 3 && again[0] == 8 && again[2] == 10, "what could not be sent goes again, in order");
+    Check(again.size() == 3 && again[0].id == 8 && again[2].id == 10, "what could not be sent goes again, in order");
+
+    // A lift button, used in turn. It used to swallow the other player's next press.
+    g_cause = Cause::kAct;
+    Side p, q;
+    Set(p, 1, 1000); Pass(p, q, 1050);
+    Set(q, 1, 6000); Pass(q, p, 6050);
+    Set(q, 1, 12000); Pass(q, p, 12050);
+    Check(p.runs[1] == 3 && q.runs[1] == 3, "a button works every time, whoever presses it");
+    Set(p, 2, 1000); Pass(p, q, 1050); Set(q, 2, 1100); Pass(q, p, 1150);
+    Check(p.runs[2] == 1 && q.runs[2] == 1, "glass broken by one, and so in both, counts once");
+    Set(p, 3, 1000); Set(q, 3, 1100); Pass(p, q, 1150); Pass(q, p, 1150);
+    Check(p.runs[3] == 1 && q.runs[3] == 1, "also when the other game broke it first");
+    // Two enemies fall at once; a siege counts them.
+    g_cause = Cause::kEvent;
+    Set(p, 4, 1000); Set(p, 4, 1010); Set(q, 4, 1020); Set(q, 4, 1030); Pass(p, q, 1050); Pass(q, p, 1050);
+    Check(p.runs[4] == 2 && q.runs[4] == 2, "two at once are two in both games");
+    Set(p, 5, 1000); Set(p, 5, 1010); Pass(p, q, 1050); Set(q, 5, 1200); Set(q, 5, 1210); Pass(q, p, 1250);
+    Check(p.runs[5] == 2 && q.runs[5] == 2, "also when one game is behind");
+
+    std::vector<uint8_t> note(1, 'S');
+    Pack(note, {7, "RA=ButtonLift02\nReason=Used\n"}); Pack(note, {8, ""});
+    size_t at = 1; Start one, two, three;
+    Check(Unpack(note, at, one) && Unpack(note, at, two) && !Unpack(note, at, three) && one.id == 7 && two.id == 8, "starts arrive as sent");
+    Check(Answer(one.why, "RA") == "ButtonLift02" && Answer(one.why, "reason") == "Used" && Answer(one.why, "R").empty() && Answer(two.why, "RA").empty(), "with what set them off");
+    note.resize(14); at = 1;
+    Check(!Unpack(note, at, three), "half a note is not read");
+
+    Dice x, y;
+    x.Mine(11); y.Mine(22); x.Theirs(22); y.Theirs(11);
+    bool same = true, spread = false; float sum = 0;
+    for (int i = 0; i < 1000; ++i) { float v = x.Roll(5); same &= v == y.Roll(5) && v >= 0 && v < 1; sum += v; spread |= v > 0.9f; }
+    Check(same && spread && sum > 450 && sum < 550, "dice fall the same in both games, and are still dice");
+    Check(x.Roll(5) != x.Roll(6), "each die on its own");
+
+    Pockets pockets;
+    const int key = StoryItemOf("SteinmanQuarantineKey"), wire = StoryItemOf("R-_34");
+    Check(pockets.Both(key, 0, 1) == 0 && StoryItemOf("Pistol_Bullet") < 0, "nobody has the key");
+    pockets.Theirs(key, 1, 1000);
+    Check(pockets.Both(key, 0, 1001) == 1 && pockets.Both(key, 1, 1001) == 1, "the friend's key counts, and two are one");
+    pockets.Theirs(key, 0, 5000);
+    Check(pockets.Both(key, 0, 5100) == 1 && pockets.Both(key, 0, 16000) == 0, "handed over: counts a moment longer");
+    pockets.Theirs(wire, 3, 1000);
+    Check(pockets.Both(wire, 1, 1001) == 3, "wire: whoever has more");
     printf("%d failures\n", failures);
     return failures != 0;
 }

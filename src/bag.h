@@ -199,6 +199,15 @@ inline bool SameStory(const Bag& kept, const Bag& host)
     return missing <= 1;
 }
 
+// Which of two kept files to go by: one from after the last new game started
+// together, then the one further on, then the newer one.
+struct BagFile { bool since; int order; uint64_t written; };
+inline bool BetterFile(const BagFile& a, const BagFile& b)
+{
+    if (a.since != b.since) return a.since;
+    return a.order != b.order ? a.order > b.order : a.written >= b.written;
+}
+
 struct BagChange { std::string item; int by; };
 
 // What to give (more than 0) and take (less) to get from one to the other.

@@ -4,26 +4,28 @@
 #include "foes.h"
 #include "script.h"
 
+#include <algorithm>
 #include <memory>
 #include <mutex>
 #include <string>
 
 namespace {
 
-enum { kLevel, kPawnList, kHealthAt, kLocationAt, kRotationAt, kLabelAt, kPhysicsAt, kStateAt, kMostAt, kTurretHack, kCameraHack, kBotOwner, kBotsMost, kProtects, kBurning, kFrozen, kBerserk, kShocked, kTime, kTurretShots, kBotShots, kProtectEnd, kFieldCount };
+enum { kLevel, kPawnList, kHealthAt, kLocationAt, kRotationAt, kLabelAt, kPhysicsAt, kStateAt, kMostAt, kTurretHack, kCameraHack, kBotOwner, kBotsMost, kProtects, kBurning, kFrozen, kBerserk, kShocked, kTime, kTurretShots, kBotShots, kProtectEnd, kArchetype, kSpawner, kFieldCount };
 Field g_f[kFieldCount] = {{"Actor", "Level", 0}, {"LevelInfo", "PawnList", 0}, {"Pawn", "Health", 0}, {"Actor", "Location", 0},
                           {"Actor", "Rotation", 0}, {"Actor", "Label", 0}, {"Actor", "Physics", 0}, {"ShockAI", "AIState", 0},
                           {"ShockPawn", "MaxHealth", 0}, {"Turret", "bIsHacked", 0}, {"SecurityCamera", "bIsHacked", 0},
                           {"SecurityBot", "CurrentOwner", 0}, {"ShockPawn", "MaxBotControllables", 0},
                           {"Protector", "bProtectingPlayer", 0}, {"ShockPawn", "BurningUntil", 0}, {"ShockPawn", "FrozenUntil", 0},
                           {"ShockPawn", "BerserkUntil", 0}, {"ShockPawn", "ShockedUntil", 0}, {"LevelInfo", "TimeSeconds", 0},
-                          {"Turret", "HackedDamageMultiplier", 0}, {"SecurityBot", "HackedDamageMultiplier", 0}, {"Protector", "EndProtectingPlayerTime", 0}};
+                          {"Turret", "HackedDamageMultiplier", 0}, {"SecurityBot", "HackedDamageMultiplier", 0}, {"Protector", "EndProtectingPlayerTime", 0},
+                          {"ShockAI", "OurAIArchetype", 0}, {"LevelInfo", "SpawningManager", 0}, };
 uint32_t g_hackBit[3];             // of the turret, the camera and the Big Daddy
-enum { kTakeSimpleDamage, kRemoveHealth, kAddHealth, kBecomeAggressive, kSetLocation, kSetRotation, kSetHacked, kHackSucceeded, kHack, kStartAlarm, kStopAlarm, kProtect, kSetBurning, kSetFrozen, kSetBerserk, kSetShocked, kIsDormant, kUse, kFastTrace, kCameraMind, kEffect, kHackedEffect, kCalls };
+enum { kTakeSimpleDamage, kRemoveHealth, kAddHealth, kBecomeAggressive, kSetLocation, kSetRotation, kSetHacked, kHackSucceeded, kHack, kStartAlarm, kStopAlarm, kProtect, kSetBurning, kSetFrozen, kSetBerserk, kSetShocked, kIsDormant, kUse, kFastTrace, kCameraMind, kEffect, kHackedEffect, kRepopulate, kSpawnAI, kNone, kDestroy, kCalls };
 const char* const kCallNames[kCalls] = {"TakeSimpleDamage", "RemoveHealth", "AddHealth", "BecomeAggressive", "SetLocation", "SetRotation",
                                         "SetHacked", "OnHackSucceeded", "Hack", "StartAlarm", "StopAlarm",
                                         "BeginProtectingPlayer", "SetBurning", "SetFrozen", "SetBerserk", "SetShocked", "IsDormant", "Use", "FastTrace",
-                                        "GetCameraCommanderAction", "TriggerEffectEvent", "HackSucceeded"};
+                                        "GetCameraCommanderAction", "TriggerEffectEvent", "HackSucceeded", "SetRepopulationEnabled", "SpawnScriptedAI", "None", "Destroy"};
 int g_call[kCalls];
 
 std::mutex g_lock;                 // everything below
@@ -34,7 +36,7 @@ bool g_ready = false, g_together = false, g_host = false;
 float g_kin[3];
 uint64_t g_togetherAt = 0;
 
-struct Who { uint64_t id; bool fixed, ai; int machine;  uint32_t name; int suffix; };
+struct Who { uint64_t id; bool fixed, ai, scripted; int machine;  uint32_t name; int suffix; };
 std::map<uint32_t, Who> g_who;     // by object; game thread
 
 enum { kGame, kManager, kAlarmOn, kAlarmTarget, kAlarmLeft, kAlarmBots, kAlarmCount, kAlarmFields };
@@ -45,6 +47,13 @@ AlarmBook g_alarm;
 AlarmBook::Do g_alarmDo = AlarmBook::kNothingToDo;  // what the friend's game asks for
 uint32_t g_alarmBots = 0, g_alarmMine = 0;          // classes: to start with, and this game's own
 int g_alarmCount = 0, g_alarmMany = 0;
+
+// The host's game decides who wanders about. The friend's has what is missing brought
+// in, looking the same.
+struct Wanted { uint64_t id; std::string kind, look, label; int lookSuffix, labelSuffix; };
+std::vector<uint64_t> g_ask, g_asked;   // to ask the host about; the host is asked about
+std::vector<Wanted> g_answer, g_bring;  // what to say about those; what to bring here
+std::map<uint64_t, uint64_t> g_askedAt;
 
 uint32_t Get(uint32_t at) { uint32_t v = 0; Peek(&v, at, 4); return v; }
 float GetF(uint32_t at) { float v = 0; Peek(&v, at, 4); return v == v ? v : 0; }
@@ -66,8 +75,9 @@ const Who& Look(uint32_t pawn)
     NameText(static_cast<int>(Get(pawn + g_f[kLabelAt].at)), label, sizeof label);
     w.name = name;
     w.suffix = suffix;
-    w.id = Hash(Hash(14695981039346656037ull, kind), label) + static_cast<uint64_t>(suffix) * 0x9E3779B97F4A7C15ull;
+    w.id = Hash(Hash(14695981039346656037ull, kind), label) + static_cast<uint64_t>(suffix) * kFoeStep;
     w.fixed = strstr(kind, "Turret") || strstr(kind, "Camera");
+    w.scripted = strstr(kind, "ScriptedAI") != nullptr;
     w.machine = strstr(kind, "Turret") ? 1 : strstr(kind, "SecurityCamera") ? 2 : strstr(kind, "SecurityBot") ? 3 : IsKind(pawn, "Protector") ? 4 : 0;
     // A Little Sister is left to each game: saving or harvesting her is every
     // player's own choice, and a saved one runs off while the other still waits.
@@ -199,6 +209,116 @@ void Order(uint32_t pawn, const Foe& f, const FoeOrder& o)
         Code c;
         c.Vector(slide ? o.to : o.goal).Bool(true);
         ScriptCall(pawn, g_call[kSetLocation], c);
+        if (o.turned) {
+            const int turn[3] = {0, static_cast<uint16_t>(o.yaw), 0};
+            ScriptCall(pawn, g_call[kSetRotation], Code().Rotator(turn));
+        }
+    }
+}
+
+Code& Named(Code& c, int name, int suffix) { return c.Op(kName).Raw(&name, 4).Raw(&suffix, 4); }
+
+// The host: what those are that the friend's game does not have.
+void Answer(const std::vector<uint32_t>& pawns)
+{
+    for (uint32_t p : pawns) {
+        auto w = g_who.find(p);
+        if (g_asked.empty() || !p || w == g_who.end() || std::find(g_asked.begin(), g_asked.end(), w->second.id) == g_asked.end()) continue;
+        char kind[128] = "", look[96] = "", label[96] = "";
+        PathText(ClassOf(p), kind, sizeof kind);
+        const uint32_t type = Get(p + g_f[kArchetype].at);
+        if (type) NameText(NameNumber(type), look, sizeof look);
+        NameText(static_cast<int>(Get(p + g_f[kLabelAt].at)), label, sizeof label);
+        g_answer.push_back({w->second.id, kind, look, label, type ? NameSuffix(type) : 0, static_cast<int>(Get(p + g_f[kLabelAt].at + 4))});
+    }
+    g_asked.clear();
+}
+
+// The friend's side: the same enemies as the host's game has.
+void Match(uint32_t player, uint32_t level, uint64_t now)
+{
+    static uint64_t next = 0;
+    static uint32_t quietFor = 0;
+    if (now < next) return;
+    next = now + 500;
+    const uint32_t spawner = Get(level + g_f[kSpawner].at);
+    if (!spawner || !g_f[kArchetype].at) return;
+    if (quietFor != spawner) {
+        quietFor = spawner;
+        g_askedAt.clear(), g_bring.clear(), g_ask.clear();
+        ScriptCall(spawner, g_call[kRepopulate], Code().Bool(false));
+        Log("foes: who wanders about is up to the host's game");
+    }
+    std::vector<FoeReport> missing = g_book->Missing(now, 700);
+    // The same kind with another number: it is that one.
+    for (size_t i = 0; i < missing.size();) {
+        uint32_t best = 0;
+        float least = 1e30f;
+        for (auto& p : g_who) {
+            if (!SameKindOfFoe(p.second.id, missing[i].id) || NameNumber(p.first) != static_cast<int>(p.second.name) || NameSuffix(p.first) != p.second.suffix) continue;
+            const Foe* f = nullptr;
+            for (const Foe& x : g_foes) if (x.id == p.second.id) f = &x;
+            if (!f || !g_book->OnlyHere(*f, now, 700)) continue;
+            float far2 = 0;
+            for (int k = 0; k < 3; ++k) far2 += (f->at[k] - missing[i].at[k]) * (f->at[k] - missing[i].at[k]);
+            if (far2 < least) least = far2, best = p.first;
+        }
+        if (!best) { ++i; continue; }
+        Log("foes: number %d here is another number in the host's game", g_who[best].suffix);
+        g_book->Forget(g_who[best].id);
+        g_who[best].id = missing[i].id;
+        missing.erase(missing.begin() + i);
+    }
+    for (const FoeReport& m : g_book->Missing(now, 3000)) {
+        if ((m.flags & (kFixed | kHacked)) || g_ask.size() >= 20) continue;
+        uint64_t& at = g_askedAt[m.id];
+        if (!at || now - at > 5000) at = now, g_ask.push_back(m.id);
+    }
+    for (const Wanted& b : g_bring) {
+        const FoeReport* to = nullptr;
+        for (const FoeReport& m : missing) if (m.id == b.id) to = &m;
+        const uint32_t cls = to ? FindObject("Class", b.kind.c_str()) : 0;
+        if (!cls || !(IsClass(cls, "Aggressor") || IsClass(cls, "Protector")) || IsClass(cls, "ScriptedAI")) continue;
+        int names[2] = {};
+        const char* texts[] = {b.look.c_str(), b.label.c_str()};
+        FindNameNumbers(texts, 2, names);
+        uint32_t made[64] = {};
+        Code c;
+        c.Object(cls);
+        Named(c, static_cast<int>(Get(player + g_f[kLabelAt].at)), static_cast<int>(Get(player + g_f[kLabelAt].at + 4)));
+        if (b.label.empty() || names[1] <= 0) c.Name(g_call[kNone]);
+        else Named(c, names[1], b.labelSuffix);
+        c.Object(0).Name(g_call[kNone]).Float(0).Float(0).Bool(false).Op(kNothing);
+        if (b.look.empty() || names[0] <= 0) c.Name(g_call[kNone]);
+        else Named(c, names[0], b.lookSuffix);
+        c.Bool(true).Bool(true);
+        ScriptCall(spawner, g_call[kSpawnAI], c, made);
+        if (!made[0]) { Log("foes: %s could not be brought here", b.kind.c_str()); continue; }
+        ScriptCall(made[0], g_call[kSetLocation], Code().Vector(to->at).Bool(true));
+        g_who.erase(made[0]);
+        Look(made[0]);
+        g_who[made[0]].id = b.id;
+        Log("foes: %s brought here, as in the host's game", b.kind.c_str());
+    }
+    g_bring.clear();
+    // One that wanders about in this game only.
+    int gone = 0;
+    for (const Foe& f : g_foes) {
+        if (f.fixed || f.acting || f.hacked || f.angry || !g_book->OnlyHere(f, now, 12000)) continue;
+        for (auto& p : g_who) {
+            if (p.second.id != f.id || !(IsKind(p.first, "Aggressor")) || gone) continue;
+            char label[96] = "";
+            NameText(static_cast<int>(Get(p.first + g_f[kLabelAt].at)), label, sizeof label);
+            char kind[96] = "";
+            NameText(NameNumber(ClassOf(p.first)), kind, sizeof kind);
+            if (*label && _stricmp(label, "None") && _stricmp(label, kind)) continue;  // one a script made: it may wait for it
+            uint32_t seen = 1;
+            ScriptCall(player, g_call[kFastTrace], Code().Vector(f.at), &seen);
+            if (seen) continue;
+            Log("foes: number %d is in this game only, and goes", p.second.suffix);
+            ScriptCall(p.first, g_call[kDestroy], Code());
+            ++gone;
+        }
     }
 }
 
@@ -307,6 +427,8 @@ void FoesFrame(float seconds)
         Foe f;
         f.id = w.id;
         f.fixed = w.fixed;
+        const uint32_t physics = Get(p + g_f[kPhysicsAt].at) & 255;
+        f.acting = w.scripted || physics == 0;  // 0: a script has taken its legs away
         f.hacked = Hacked(p, w.machine);
         if (w.machine == 3 && f.hacked) {
             uint32_t off[64] = {};
@@ -337,6 +459,8 @@ void FoesFrame(float seconds)
         g_foes.push_back(f);
     }
     BotRoom(player, friends);
+    if (g_host) Answer(pawns);
+    else Match(player, level, now);
 }
 
 void FoesBeforeSave()
@@ -359,6 +483,20 @@ void FoesTalk(uint64_t now, const NoteSender& send)
         m.insert(m.end(), path, path + strlen(path));
         if (!send(m, true)) g_alarm.Unsent(news);
     }
+    if (!g_ask.empty()) {
+        std::vector<uint8_t> m(1, 'W');
+        m.insert(m.end(), reinterpret_cast<uint8_t*>(g_ask.data()), reinterpret_cast<uint8_t*>(g_ask.data() + g_ask.size()));
+        send(m, false);
+        g_ask.clear();
+    }
+    for (const Wanted& w : g_answer) {
+        std::vector<uint8_t> m(1, 'Y');
+        m.insert(m.end(), reinterpret_cast<const uint8_t*>(&w.id), reinterpret_cast<const uint8_t*>(&w.id) + 8);
+        const std::string words = w.kind + "|" + w.look + "|" + std::to_string(w.lookSuffix) + "|" + w.label + "|" + std::to_string(w.labelSuffix);
+        m.insert(m.end(), words.begin(), words.end());
+        send(m, false);
+    }
+    g_answer.clear();
     if (now >= nextReport) {
         nextReport = now + 100;
         std::vector<FoeReport> all = g_book->Reports(g_foes);
@@ -402,6 +540,25 @@ bool FoesHear(uint64_t now, const std::vector<uint8_t>& note)
         if (!cls && note[1] == AlarmBook::kStart) Log("foes: your friend's alarm sends bots this game does not know, %s", path.c_str());
         return true;
     }
+    if (note.size() > 8 && (note[0] == 'W' || note[0] == 'Y')) {
+        std::lock_guard<std::mutex> hold(g_lock);
+        if (!g_together || g_host != (note[0] == 'W')) return true;
+        uint64_t id = 0;
+        if (note[0] == 'W') {
+            for (size_t i = 1; i + 8 <= note.size() && g_asked.size() < 40; i += 8) memcpy(&id, &note[i], 8), g_asked.push_back(id);
+            return true;
+        }
+        memcpy(&id, &note[1], 8);
+        std::string words(note.begin() + 9, note.end()), part[5];
+        for (int i = 0; i < 5; ++i) {
+            const size_t end = words.find('|');
+            part[i] = words.substr(0, end);
+            words = end == std::string::npos ? "" : words.substr(end + 1);
+        }
+        if (part[0].size() > 120 || part[1].size() > 90 || part[3].size() > 90 || g_bring.size() > 40) return true;
+        g_bring.push_back({id, part[0], part[1], part[3], atoi(part[2].c_str()), atoi(part[4].c_str())});
+        return true;
+    }
     if (note.empty() || (note[0] != 'F' && note[0] != 'H' && note[0] != 'A')) return false;
     std::lock_guard<std::mutex> hold(g_lock);
     if (!g_together || !g_book) return true;
@@ -429,8 +586,10 @@ bool FoesHear(uint64_t now, const std::vector<uint8_t>& note)
         said = now;
         size_t theirs = 0;
         for (const Foe& f : g_foes) theirs += g_book->PlacedByFriend(f.id);
-        Log("foes: %u here, %u placed by your friend's game, %u only in theirs", static_cast<unsigned>(g_foes.size()),
-            static_cast<unsigned>(theirs), static_cast<unsigned>(g_book->Unmatched()));
+        size_t only = 0;
+        if (!g_host) for (const Foe& f : g_foes) only += g_book->OnlyHere(f, now, 3000);
+        Log("foes: %u here, %u placed by your friend's game, %u only in theirs, %u only here", static_cast<unsigned>(g_foes.size()),
+            static_cast<unsigned>(theirs), static_cast<unsigned>(g_book->Missing(now, 3000).size()), static_cast<unsigned>(only));
     }
     return true;
 }

@@ -279,7 +279,7 @@ struct Request {
     bool want = false, inside = false;
     PlayerState at = {};
     uint32_t player = 0, cls = 0, mesh = 0;
-    int scale = -1;  // the name SetDrawScale
+    int scale = -1, trace = -1;  // the names SetDrawScale and FastTrace
 };
 
 std::mutex g_lock;
@@ -534,6 +534,44 @@ void Animate(const Request& r, float seconds)
     g_posed = true;
 }
 
+// The ground under a body lying down: it is laid along the slope or the stairs, or
+// its head or feet would be inside them. Only "is this line clear" is asked.
+struct Ground { float raise = 0, pitch = 0, roll = 0; };  // the angles as tangents
+
+Ground GroundUnder(uint32_t body, int trace, const float at[3], float yaw)
+{
+    const float turn = yaw * 3.14159265f / 32768, c = std::cos(turn), s = std::sin(turn);
+    constexpr float kUp = 60, kAlong = 65, kAcross = 26;
+    auto clear = [&](const float a[3], const float b[3]) {
+        uint32_t open[64] = {};
+        return ScriptCall(body, trace, Code().Vector(b).Vector(a), open) && open[0];
+    };
+    const float over[3] = {at[0], at[1], at[2] + kUp};
+    auto height = [&](float ahead, float right, float& z) {  // of the ground there, as seen from here
+        float top[3] = {at[0] + ahead * c - right * s, at[1] + ahead * s + right * c, at[2] + kUp}, low[3] = {top[0], top[1], at[2] - kUp};
+        if (!clear(over, top) || clear(top, low)) return false;  // a wall or a drop
+        float open = 0, shut = 2 * kUp;
+        for (int i = 0; i < 8; ++i) {
+            low[2] = top[2] - (open + shut) / 2;
+            (clear(top, low) ? open : shut) = (open + shut) / 2;
+        }
+        z = kUp - (open + shut) / 2;
+        return true;
+    };
+    float mid = 0, front = 0, back = 0, left = 0, right = 0;
+    if (!height(0, 0, mid)) return {};
+    auto slope = [&](bool a, float up, bool b, float down, float apart) {
+        float t = a && b ? (up - down) / (2 * apart) : a ? (up - mid) / apart : b ? (mid - down) / apart : 0;
+        return rig::Clamp(t, -0.7f, 0.7f);
+    };
+    const bool f = height(kAlong, 0, front), k = height(-kAlong, 0, back), rt = height(0, kAcross, right), l = height(0, -kAcross, left);
+    Ground g;
+    g.pitch = slope(f, front, k, back, kAlong);
+    g.roll = slope(rt, right, l, left, kAcross);
+    if (f && k) g.raise = rig::Clamp((front + back) / 2 - mid, 0, 25);  // in a hollow or across an edge
+    return g;
+}
+
 void Draw(const GhostEngine& e, uint32_t actor, int how)
 {
     uint32_t result[4] = {};
@@ -562,10 +600,11 @@ void Act(const Request& r, float seconds)
     if (g_body && !Alive()) g_body = 0;
     static uint32_t dressed = 0;
     if (g_body && r.want && r.mesh && r.mesh != dressed) {  // the suit goes on or comes off
+        // A new body at once: the game keeps drawing the old model on this one.
         PutAway(engine);
-        GhostDress(engine, g_body, r.mesh);
-        dressed = r.mesh;
-        StartAnimating(engine, r);
+        GhostDestroy(engine, g_body);
+        g_body = 0;
+        g_retryAt = 0;
         Log("body: now %s", r.at.suit ? "in the suit" : "without the suit");
     }
     MoveSparks(engine, seconds, now);
@@ -590,13 +629,40 @@ void Act(const Request& r, float seconds)
         float part = 1.0f - std::exp(-10.0f * seconds);
         bool jump = d[0] * d[0] + d[1] * d[1] + d[2] * d[2] > 400.0f * 400.0f;  // a door, a lift, a respawn
         if (jump) part = 1.0f;
+        // Gliding stays a tenth of a second behind: on a lift the feet would be in its floor.
+        static float rise = 0;
+        const bool stands = r.at.stance != kInAir && !LifeDown(r.at.life);
+        if (stands && !jump) d[2] += std::fmax(-15.0f, std::fmin(15.0f, rise * 0.1f));
+        if (seconds > 0.0001f) rise += ((jump || !stands ? 0 : d[2] * part / seconds) - rise) * (1.0f - std::exp(-3.0f * seconds));
         for (int i = 0; i < 3; ++i) g_at[i] += d[i] * part;
         g_yaw += static_cast<int16_t>(rot[1] - static_cast<int>(g_yaw)) * part;
         if (seconds > 0.0001f) {
             for (int i = 0; i < 2; ++i) g_speed[i] += ((jump ? 0 : d[i] * part / seconds) - g_speed[i]) * (1.0f - std::exp(-12.0f * seconds));
         }
-        int turn[3] = {0, static_cast<int>(g_yaw) & 0xFFFF, 0};
-        GhostMove(engine, g_body, g_at, turn);
+        static Ground under, laid;
+        static float askedAt[3], askedYaw = 0;
+        static bool lay = false;
+        const bool lies = LifeDown(r.at.life);
+        if (lies && r.trace >= 0 && (!lay || std::hypot(std::hypot(g_at[0] - askedAt[0], g_at[1] - askedAt[1]), g_at[2] - askedAt[2]) > 8 ||
+                                   std::abs(static_cast<int16_t>(static_cast<int>(g_yaw - askedYaw))) > 1500)) {
+            const float floor[3] = {g_at[0], g_at[1], g_at[2] - kMiddle};
+            under = GroundUnder(g_body, r.trace, floor, g_yaw);
+            memcpy(askedAt, g_at, sizeof askedAt);
+            askedYaw = g_yaw;
+        }
+        lay = lies;
+        const float ease = 1.0f - std::exp(-(lies ? 6.0f : 4.0f) * seconds);
+        laid.raise += ((lies ? under.raise : 0) - laid.raise) * ease;
+        laid.pitch += ((lies ? under.pitch : 0) - laid.pitch) * ease;
+        laid.roll += ((lies ? under.roll : 0) - laid.roll) * ease;
+        constexpr float kTurns = 32768 / 3.14159265f;
+        const float pitch = std::atan(laid.pitch), roll = -std::atan(laid.roll), way = g_yaw / kTurns;
+        int turn[3] = {static_cast<int>(pitch * kTurns) & 0xFFFF, static_cast<int>(g_yaw) & 0xFFFF, static_cast<int>(roll * kTurns) & 0xFFFF};
+        // It turns around its middle, but it is the place on the floor that has to stay.
+        const float ahead = -std::cos(roll) * std::sin(pitch), side = std::sin(roll), up = std::cos(roll) * std::cos(pitch);
+        const float there[3] = {g_at[0] + kMiddle * (ahead * std::cos(way) - side * std::sin(way)), g_at[1] + kMiddle * (ahead * std::sin(way) + side * std::cos(way)),
+                                g_at[2] + kMiddle * (up - 1) + laid.raise};
+        GhostMove(engine, g_body, there, turn);
         Animate(r, seconds);
         Hold(engine, r);
         if (r.inside != g_unseen || (g_unseen && g_arm != g_unseenArm)) {
@@ -644,6 +710,41 @@ void PlaceHead()
     InLevel({top.x * low, top.y * low, top.z + (g_skeleton.InSuit() ? 52 : 37) - 6 * low}, g_head);
 }
 
+// Older versions of the mod could leave a friend's body or weapon behind in a level
+// the game had stored. Only three levels have such an object of their own.
+void Sweep()
+{
+    static uint32_t sweptFor = 0, seen = 0;
+    static ULONGLONG since = 0;
+    PlayerState me = {};
+    const uint32_t player = PlayerObject();
+    if (!player || player == sweptFor || !PlayerNow(me)) return;
+    const ULONGLONG now = GetTickCount64();
+    if (player != seen) seen = player, since = now;
+    if (now - since < 700) return;
+    sweptFor = player;
+    static GhostEngine engine;
+    static const bool known = engine.Load(reinterpret_cast<uint8_t*>(GetModuleHandleW(nullptr)));
+    const uint32_t cls = FindObject("Class", "Engine.SkeletalDecoration");
+    char mine[128] = "";
+    PathText(player, mine, sizeof mine);
+    const char* dot = strchr(mine, '.');
+    if (!known || !cls || !dot) return;
+    const size_t map = dot - mine + 1;
+    for (uint32_t i = 0; i < 400000; ++i) {
+        const uint32_t o = ObjectAt(i);
+        if (!o || ClassOf(o) != cls || (Alive() && (o == g_body || o == g_arm))) continue;
+        char path[128] = "", name[160];
+        PathText(o, path, sizeof path);
+        if (_strnicmp(path, mine, map) != 0) continue;
+        snprintf(name, sizeof name, "%s_%d", path, NameSuffix(o));
+        bool own = false;
+        for (const char* k : {"1-Medical.SkeletalDecoration_3", "3-Arcadia.SkeletalDecoration_2", "7-Science.SkeletalDecoration_3"}) own |= !_stricmp(name, k);
+        Log("body: %s %s", name, own ? "belongs to the level" : "was left behind earlier; removed");
+        if (!own) GhostDestroy(engine, o);
+    }
+}
+
 // Runs on the thread that ticks the game, between two of its frame steps.
 void CarryOut(float seconds)
 {
@@ -681,6 +782,13 @@ void __fastcall TickThenBody(void* engine, void*, float seconds)
     if (!said) Log("body: running after the game's frame step");
     said = true;
     g_gameThread = GetCurrentThreadId();
+    if (!g_broken) {
+        __try {
+            Sweep();
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            Log("body: could not look for bodies left behind (0x%08lX)", GetExceptionCode());
+        }
+    }
     CarryOut(seconds);
     if (g_afterFrame) g_afterFrame(engine);
 }
@@ -746,7 +854,7 @@ void GhostRequest(bool want, const PlayerState* at, bool inside)
     r.player = PlayerObject();
     if (want && at) {
         static uint32_t forPlayer = 0, cls = 0, mesh = 0, suit = 0, flash = 0;
-        static int scale = -1;
+        static int scale = -1, trace = -1;
         static GhostModel hypo, kit;
         static uint8_t holding = kNoWeapon;
         static GhostModel model;
@@ -759,8 +867,10 @@ void GhostRequest(bool want, const PlayerState* at, bool inside)
             cls = FindObject("Class", "Engine.SkeletalDecoration");
             mesh = 0;
             suit = FindObject("SkeletalMesh", kSuitMesh);
-            static const char* const kScale[] = {"SetDrawScale"};
-            FindNameNumbers(kScale, 1, &scale);
+            static const char* const kCalls[] = {"SetDrawScale", "FastTrace"};
+            int calls[2] = {-1, -1};
+            FindNameNumbers(kCalls, 2, calls);
+            scale = calls[0], trace = calls[1];
             FindNameNumbers(kStill, kStills, stills);
             FindNameNumbers(kGripNames, kGrips, grips);
             flash = FindObject("Class", "FXClass.AI_MuzzleFlash");
@@ -801,6 +911,7 @@ void GhostRequest(bool want, const PlayerState* at, bool inside)
         r.cls = cls;
         r.mesh = at->suit && suit ? suit : mesh;
         r.scale = scale;
+        r.trace = trace;
 #ifdef BSCOOP_VIEWTEST
         static uint32_t other = 0;
         if (g_testMesh && !other) other = FindObject("SkeletalMesh", "AggressorBabyJane.CorpseMale");
@@ -838,6 +949,29 @@ void TestBody(const char* what, const char* arg, int n)
         bool has = name >= 0 && GhostHasAnimation(e, g_body, name);
         g_testHold = true;
         Log("bot: anim %s %s %s", arg, has ? "is here" : "is NOT here", has && GhostPlay(e, g_body, name, 0.1f, 0, n) ? "playing" : "");
+    } else if (!strcmp(what, "slopes")) {  // body slopes TRACE-NAME FAR: where the floor slopes, around the body
+        int trace = -1;
+        FindNameNumbers(&arg, 1, &trace);
+        auto clear = [&](float x, float y, float a, float b) {
+            uint32_t open[64] = {};
+            const float from[3] = {x, y, a}, to[3] = {x, y, b};
+            return ScriptCall(g_body, trace, Code().Vector(to).Vector(from), open) && open[0];
+        };
+        auto floor = [&](float x, float y) {
+            float open = g_at[2] + 60, shut = g_at[2] - 700;
+            if (!clear(x, y, open, open - 60) || clear(x, y, open, shut)) return -1e6f;
+            for (int i = 0; i < 10; ++i) { float m = (open + shut) / 2; (clear(x, y, g_at[2] + 60, m) ? open : shut) = m; }
+            return open;
+        };
+        int shown = 0;
+        for (float dx = -n * 1.0f; dx <= n && shown < 25; dx += 70) for (float dy = -n * 1.0f; dy <= n && shown < 25; dy += 70) {
+            float x = g_at[0] + dx, y = g_at[1] + dy, z = floor(x, y);
+            if (z < -9e5f) continue;
+            float a = (floor(x + 60, y) - floor(x - 60, y)) / 120, b = (floor(x, y + 60) - floor(x, y - 60)) / 120;
+            float m = std::fabs((floor(x + 30, y) + floor(x - 30, y)) / 2 - z) + std::fabs((floor(x, y + 30) + floor(x, y - 30)) / 2 - z), t = std::hypot(a, b);
+            if (t > 0.22f && t < 0.75f && m < 12) Log("bot: slope at %.0f %.0f %.0f  %.2f %.2f", x, y, z, a, b), ++shown;
+        }
+        Log("bot: %d slopes", shown);
     } else if (!strcmp(what, "free")) {
         g_testHold = false;
     } else if (!strcmp(what, "bones")) {

@@ -7,10 +7,14 @@ EXPORTS
     BsLobbyPoll
     BsOverlayStart
     BsOverlayShow
+    BsOverlayVersion
     BsOverlayOpen
     BsOverlayPoint
     BsOverlayTag
     BsOverlayJoin
+    BsOverlayLobby
+    BsOverlayFriends
+    BsOverlayPicture
     BsOverlayNotice
     BsOverlayHelp
     BsOverlayCommand

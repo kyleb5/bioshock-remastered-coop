@@ -1,6 +1,6 @@
 """Lists what is inside the game's level files (names, imports, exports). Read-only."""
 import struct, sys, glob, os
-ROOT = r'E:\SteamLibrary\steamapps\common\BioShock Remastered'
+ROOT = r'C:\Program Files (x86)\Steam\steamapps\common\BioShock Remastered'
 MAPS = ROOT + r'\ContentBaked\pc\Maps'
 
 class Pkg:

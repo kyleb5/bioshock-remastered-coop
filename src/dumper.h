@@ -16,7 +16,7 @@ struct PlayerState {
     float location[3];
     int rotation[3];  // 65536 units to a full turn
     uint8_t health, eve;          // percent
-    uint8_t paused;
+    uint8_t paused;  // one of Paused; 0 while playing
     uint8_t action, actionCount;  // see ActionWatch
     uint8_t weapon;               // see Weapon
     uint8_t life;                 // see downed.h
@@ -36,12 +36,15 @@ bool PlayerOnGround();  // false while jumping or falling
 // For the game-object work; all need the tracker that ReadPlayer sets up.
 struct Camera;
 bool CameraHook(uint8_t* base);  // copies the camera as each frame is drawn; call it between frames, on the game's thread
+bool RideOn();              // held in place by a scene, as in the bathysphere; quick, any thread
 bool CameraNow(Camera& out);  // what the player sees through; quick, any thread
 void CameraBorrow(const float* at, const int* turn);  // look from here instead; null ends it. Game's thread
 // Brings the player's own view down to this height and tilts it, by `part` of the
 // way (0 ends it). Has to be kept up: it lets go by itself after a second. Game's thread.
 void CameraLie(float part, float height, int pitch, int roll);
 bool PlayerAlive();
+// Paused: in a menu or a film; loading; on the "press a key" screen after it; and a key was pressed there.
+enum Paused : uint8_t { kPlaying, kInMenu, kLoading, kKeyScreen, kKeyPressed };
 bool LevelRuns();    // the player is past the loading screen. Any thread
 bool SaveAllowed();  // alive, and the game itself would let the player save now
 uint32_t PlayerObject();  // the pawn ReadPlayer last found, or 0
@@ -56,6 +59,7 @@ uint32_t ObjectIndex(uint32_t object);
 uint32_t ClassOf(uint32_t object);
 bool SceneOn();  // the game shows a scene: its display is off and the player is held. Not on the game's thread
 bool IsKind(uint32_t object, const char* cls);  // of that class or one made from it; quick after the first time
+bool IsClass(uint32_t object, const char* cls);  // the same for a class itself
 
 // Property offsets looked up by name once the game's classes are loaded.
 struct Field { const char* owner; const char* name; uint32_t at; };

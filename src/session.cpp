@@ -1,3 +1,4 @@
+#include "version.h"
 #include "session.h"
 #include "friendtag.h"
 
@@ -8,7 +9,7 @@
 namespace {
 
 constexpr uint32_t kMagic = 0x4F435342;  // "BSCO"
-constexpr uint16_t kVersion = 10;
+constexpr uint16_t kVersion = BSCOOP_PROTOCOL;
 enum Type : uint8_t { kHello = 1, kWelcome, kReject, kState, kPing, kBye, kWorld, kPiece, kGot, kNotice, kNote };
 enum Reason : uint8_t { kBadPassword = 1, kBadVersion };
 
@@ -344,7 +345,7 @@ void Session::Handle(uint64_t now, const uint8_t* data, int size, const PlayerSt
         for (int i = 0; i < 3; ++i) friend_.rotation[i] = m.rotation[i];
         friend_.health = m.health > 100 ? 100 : m.health;
         friend_.eve = m.eve > 100 ? 100 : m.eve;
-        friend_.paused = m.paused != 0;
+        friend_.paused = m.paused > kKeyPressed ? uint8_t(kInMenu) : m.paused;
         friend_.action = m.action < kActions ? m.action : static_cast<uint8_t>(kNoAction);
         friend_.actionCount = m.actionCount;
         friend_.weapon = m.weapon < kWeapons ? m.weapon : static_cast<uint8_t>(kNoWeapon);
@@ -359,7 +360,7 @@ void Session::Handle(uint64_t now, const uint8_t* data, int size, const PlayerSt
         HandleWorld(h.type, data, size);
     } else if (h.type == kNotice && !link_.IsHost()) {
         lastHeard_ = now;
-        if (h.reason <= static_cast<uint8_t>(HostNotice::CannotSave)) notice_ = static_cast<HostNotice>(h.reason);
+        if (h.reason <= static_cast<uint8_t>(HostNotice::LoadingSave)) notice_ = static_cast<HostNotice>(h.reason);
     } else if (h.type == kPing) {
         lastHeard_ = now;
     } else if (h.type == kBye) {

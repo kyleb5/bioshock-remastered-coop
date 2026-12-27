@@ -114,6 +114,31 @@ inline bool OnScreen(const Camera& c, const float point[3], float aspect, float&
     return x > -0.2f && x < 1.2f && y > -0.2f && y < 1.3f;
 }
 
+// Which way to turn to see a point that is not on the screen: a direction on the
+// screen, to the right and down, of length 1. What is behind is to the side or below.
+inline void OffScreen(const Camera& c, const float point[3], float& right, float& down)
+{
+    constexpr float kTurn = 6.2831853f / 65536.0f;
+    const float pitch = static_cast<int16_t>(c.rotation[0]) * kTurn, yaw = static_cast<int16_t>(c.rotation[1]) * kTurn;
+    const float cp = std::cos(pitch), sp = std::sin(pitch), cy = std::cos(yaw), sy = std::sin(yaw);
+    const float d[3] = {point[0] - c.at[0], point[1] - c.at[1], point[2] - c.at[2]};
+    const float depth = d[0] * cp * cy + d[1] * cp * sy + d[2] * sp;
+    right = -d[0] * sy + d[1] * cy;
+    down = d[0] * sp * cy + d[1] * sp * sy - d[2] * cp;
+    if (depth < 0) down = std::fabs(down) - depth * 0.6f;
+    const float length = std::sqrt(right * right + down * down);
+    if (length < 0.001f) right = 0, down = 1;
+    else right /= length, down /= length;
+}
+
+constexpr float kUnitsPerMetre = 50.0f;
+inline int Metres(const float a[3], const float b[3])
+{
+    float far2 = 0;
+    for (int i = 0; i < 3; ++i) far2 += (a[i] - b[i]) * (a[i] - b[i]);
+    return static_cast<int>(std::sqrt(far2) / kUnitsPerMetre + 0.5f);
+}
+
 // A bullet's streak, both ends in the level.
 struct Streak { float tail[3], head[3]; bool lightning = false; };
 
@@ -154,6 +179,8 @@ struct FriendTag {
     bool paused = false;
     uint8_t life = 0;         // see downed.h
     bool seen = true;         // nothing in the way; while down it shows regardless
+    int metres = -1;          // how far away; below 0 is not shown
+    bool elsewhere = false;   // in another part of the city: nothing to point at
     float head[3] = {};
     Camera camera = {};
 };

@@ -8,7 +8,6 @@
 #include <atomic>
 #include <mutex>
 #include <thread>
-#include <unordered_set>
 
 namespace {
 
@@ -24,47 +23,39 @@ const uint64_t kKnown[face::kKinds][kFirsts] = {
 uint64_t Number(const uint8_t* p, size_t n, uint64_t h) { while (n--) h = (h ^ *p++) * 1099511628211ull; return h; }
 constexpr uint64_t kStart = 14695981039346656037ull;
 
-using SetViews = void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, UINT, UINT, ID3D11ShaderResourceView* const*);
-SetViews g_setViews = nullptr;
-std::atomic<bool> g_look{false};
+// The game makes every picture empty and fills it a little later. So new ones of
+// the right size and kind are noted here, and looked at once they are filled.
+// (Watching which pictures it draws with does not work: Direct3D keeps the list
+// of the context's functions inside the context and writes it anew all the time.)
+using MakePicture = HRESULT(STDMETHODCALLTYPE*)(ID3D11Device*, const D3D11_TEXTURE2D_DESC*, const D3D11_SUBRESOURCE_DATA*, ID3D11Texture2D**);
+MakePicture g_make = nullptr;
+struct New { ID3D11Texture2D* picture; uint64_t at; int looks; };  // holds the picture
 std::mutex g_lock;
-std::unordered_set<void*> g_seen;           // views already looked at, for a while
-std::vector<ID3D11Texture2D*> g_found;      // pictures of the right size and kind; each held
-// {5E0C1A57-2D7B-4B8E-9C35-6F0B7D2A41C3}: a picture that was looked at carries this
-const GUID kLooked = {0x5e0c1a57, 0x2d7b, 0x4b8e, {0x9c, 0x35, 0x6f, 0x0b, 0x7d, 0x2a, 0x41, 0xc3}};
+std::vector<New> g_new;
+constexpr uint64_t kLookAfter[] = {500, 3000, 15000};  // ms; then it is something else
+constexpr int kLooks = sizeof kLookAfter / sizeof *kLookAfter;
 
 bool Blocks(DXGI_FORMAT f) { return f == DXGI_FORMAT_BC1_UNORM || f == DXGI_FORMAT_BC1_UNORM_SRGB || f == DXGI_FORMAT_BC1_TYPELESS; }
 
-void Consider(ID3D11ShaderResourceView* view)
+HRESULT STDMETHODCALLTYPE Make(ID3D11Device* self, const D3D11_TEXTURE2D_DESC* d, const D3D11_SUBRESOURCE_DATA* data, ID3D11Texture2D** out)
 {
-    if (!g_seen.insert(view).second) return;
-    ID3D11Resource* r = nullptr;
-    view->GetResource(&r);
-    if (!r) return;
-    ID3D11Texture2D* t = nullptr;
-    if (SUCCEEDED(r->QueryInterface(__uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&t)))) {
-        D3D11_TEXTURE2D_DESC d;
-        t->GetDesc(&d);
-        uint8_t one = 1;
-        UINT size = 1;
-        if (d.Width == d.Height && Blocks(d.Format) && d.Width >= (face::kFull >> (kFirsts - 1)) && d.Width <= face::kFull &&
-            FAILED(t->GetPrivateData(kLooked, &size, &one))) {
-            t->SetPrivateData(kLooked, 1, &one);
-            t->AddRef();
-            g_found.push_back(t);
-        }
-        t->Release();
+    HRESULT hr = g_make(self, d, data, out);
+    if (SUCCEEDED(hr) && d && out && *out && d->Usage == D3D11_USAGE_DEFAULT && d->Width == d->Height && Blocks(d->Format) &&
+        d->Width >= (face::kFull >> (kFirsts - 1)) && d->Width <= face::kFull) {
+        (*out)->AddRef();
+        std::lock_guard<std::mutex> hold(g_lock);
+        g_new.push_back({*out, GetTickCount64(), 0});
     }
-    r->Release();
+    return hr;
 }
 
-void STDMETHODCALLTYPE Views(ID3D11DeviceContext* self, UINT first, UINT count, ID3D11ShaderResourceView* const* views)
+// Lets go of a picture that nobody else uses any more.
+bool Gone(ID3D11Texture2D* t)
 {
-    if (g_look && views) {
-        std::lock_guard<std::mutex> hold(g_lock);
-        for (UINT i = 0; i < count; ++i) if (views[i]) Consider(views[i]);
-    }
-    g_setViews(self, first, count, views);
+    t->AddRef();
+    if (t->Release() > 1) return false;
+    t->Release();
+    return true;
 }
 
 // Copies a part of one size of a picture back from the graphics card. Asking and
@@ -96,10 +87,12 @@ HRESULT Read(ID3D11DeviceContext* context, ID3D11Texture2D* t, std::vector<uint8
     return S_OK;
 }
 
-// One picture on its way: is it the man's? Then its head is read, painted and put back.
+// One picture on its way: is it the man's? Then, once a friend is shown, its head
+// is read, painted and put back.
 struct Job {
     ID3D11Texture2D* picture;
-    enum { kAsking, kReading, kPainting } at = kAsking;
+    New from;
+    enum { kAsking, kWaiting, kReading, kPainting } at = kAsking;
     ID3D11Texture2D* copy[face::kSizes] = {};
     int kind = 0, first = 0, count = 0;
     std::vector<uint8_t> sizes[face::kSizes];
@@ -108,7 +101,7 @@ struct Job {
 std::vector<Job*> g_jobs;
 
 // False when there is nothing more to do for it.
-bool Step(ID3D11Device* device, ID3D11DeviceContext* context, Job* j)
+bool Step(ID3D11Device* device, ID3D11DeviceContext* context, Job* j, bool shown)
 {
     if (j->at == Job::kAsking) {
         std::vector<uint8_t> mouth;
@@ -118,11 +111,25 @@ bool Step(ID3D11Device* device, ID3D11DeviceContext* context, Job* j)
         j->copy[0]->Release(), j->copy[0] = nullptr;
         const uint64_t n = Number(mouth.data(), mouth.size(), kStart);
         while (j->kind < face::kKinds && n != kKnown[j->kind][j->first]) ++j->kind;
-        if (j->kind == face::kKinds) return false;
+        if (j->kind == face::kKinds) {
+            if (++j->from.looks < kLooks) {  // perhaps not filled yet
+                j->picture->AddRef();
+                std::lock_guard<std::mutex> hold(g_lock);
+                g_new.push_back(j->from);
+            }
+            return false;
+        }
         D3D11_TEXTURE2D_DESC d;
         j->picture->GetDesc(&d);
-        Log("face: picture %d found, %u wide, %u sizes, use %d", j->kind, d.Width, d.MipLevels, d.Usage);
-        if (d.Usage == D3D11_USAGE_IMMUTABLE) return false;
+        Log("face: picture %d found, %u wide, %u sizes", j->kind, d.Width, d.MipLevels);
+        j->at = Job::kWaiting;
+        return true;
+    }
+    if (j->at == Job::kWaiting) {
+        if (Gone(j->picture)) { j->picture = nullptr; return false; }
+        if (!shown) return true;
+        D3D11_TEXTURE2D_DESC d;
+        j->picture->GetDesc(&d);
         for (int s = j->first; s < face::kSizes && s - j->first < static_cast<int>(d.MipLevels); ++s, ++j->count)
             if (!(j->copy[j->count] = Ask(device, context, j->picture, s - j->first, face::kLeft >> s, 0, face::kWide >> s, face::kHigh >> s))) break;
         j->at = Job::kReading;
@@ -152,45 +159,48 @@ bool Step(ID3D11Device* device, ID3D11DeviceContext* context, Job* j)
 
 }  // namespace
 
+void FriendFaceWatch(ID3D11Device* any)
+{
+    void** table = *reinterpret_cast<void***>(any);  // one list for all devices
+    constexpr int kMake = 5;                         // ID3D11Device::CreateTexture2D
+    DWORD old = 0;
+    if (g_make || !VirtualProtect(&table[kMake], sizeof(void*), PAGE_EXECUTE_READWRITE, &old)) return;
+    g_make = reinterpret_cast<MakePicture>(table[kMake]);
+    InterlockedExchangePointer(&table[kMake], reinterpret_cast<void*>(&Make));
+    VirtualProtect(&table[kMake], sizeof(void*), old, &old);
+}
+
 void FriendFaceFrame(ID3D11Device* device, ID3D11DeviceContext* context)
 {
-    if (!device || !context) return;
+    float head[3];
+    const bool shown = GhostHead(head);
     for (size_t i = 0; i < g_jobs.size(); ++i) {
         Job* j = g_jobs[i];
-        if (Step(device, context, j)) continue;
+        if (Step(device, context, j, shown)) continue;
         for (auto* c : j->copy) if (c) c->Release();
-        j->picture->Release();
+        if (j->picture) j->picture->Release();
         delete j;
         g_jobs.erase(g_jobs.begin() + i--);
     }
 
-    static uint64_t forgetAt = 0;
-    float head[3];
-    bool shown = GhostHead(head);
-    uint64_t now = GetTickCount64();
-    if (shown && !g_setViews) {
-        void** table = *reinterpret_cast<void***>(context);
-        constexpr int kSetViews = 8;  // ID3D11DeviceContext::PSSetShaderResources
-        DWORD old = 0;
-        if (!VirtualProtect(&table[kSetViews], sizeof(void*), PAGE_EXECUTE_READWRITE, &old)) return;
-        g_setViews = reinterpret_cast<SetViews>(table[kSetViews]);
-        InterlockedExchangePointer(&table[kSetViews], reinterpret_cast<void*>(&Views));
-        VirtualProtect(&table[kSetViews], sizeof(void*), old, &old);
-    }
-    g_look = shown;
-    std::vector<ID3D11Texture2D*> found;
+    const uint64_t now = GetTickCount64();
+    std::vector<New> ready;
     {
         std::lock_guard<std::mutex> hold(g_lock);
-        if (now >= forgetAt) g_seen.clear(), forgetAt = now + 2000;  // pictures come and go
-        for (int i = 0; i < 8 && !g_found.empty(); ++i) found.push_back(g_found.back()), g_found.pop_back();
+        for (size_t i = 0; i < g_new.size(); ++i) {
+            const bool gone = Gone(g_new[i].picture), look = !gone && device && context && ready.size() < 8 && now - g_new[i].at >= kLookAfter[g_new[i].looks];
+            if (!gone && !look) continue;
+            if (look) ready.push_back(g_new[i]);
+            g_new[i] = g_new.back(), g_new.pop_back(), --i;
+        }
     }
-    for (ID3D11Texture2D* t : found) {
+    for (const New& n : ready) {
         D3D11_TEXTURE2D_DESC d;
-        t->GetDesc(&d);
+        n.picture->GetDesc(&d);
         auto* j = new Job;
-        j->picture = t;
+        j->picture = n.picture, j->from = n;
         while ((face::kFull >> j->first) > static_cast<int>(d.Width)) ++j->first;
-        j->copy[0] = Ask(device, context, t, 0, kMouthX >> j->first, kMouthY >> j->first, kMouth, kMouth);
+        j->copy[0] = Ask(device, context, n.picture, 0, kMouthX >> j->first, kMouthY >> j->first, kMouth, kMouth);
         g_jobs.push_back(j);
     }
 }

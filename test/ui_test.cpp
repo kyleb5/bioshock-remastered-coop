@@ -79,7 +79,7 @@ int main(int argc, char** argv)
     }
     SetEnvironmentVariableW(L"BSCOOP_DRAW_TEST", L"1");
     // With the game's own pictures where it is installed; "plain" shows the screens without them.
-    const wchar_t* art = L"E:\\SteamLibrary\\steamapps\\common\\BioShock Remastered\\ContentBaked\\pc\\FlashMovies";
+    const wchar_t* art = L"C:\\Program Files (x86)\\Steam\\steamapps\\common\\BioShock Remastered\\ContentBaked\\pc\\FlashMovies";
     SetEnvironmentVariableW(L"BSCOOP_ART", plainLook ? L"nowhere" : art);
     HMODULE dll = LoadLibraryW(L".\\dinput8.dll");
     auto start = reinterpret_cast<BOOL (*)(const wchar_t*)>(GetProcAddress(dll, "BsOverlayStart"));
@@ -104,6 +104,15 @@ int main(int argc, char** argv)
 
     std::vector<unsigned> plain = Frame();
     const unsigned grey = plain[0] & 0xFFFFFF;
+    auto versionSign = reinterpret_cast<void (*)(BOOL)>(GetProcAddress(dll, "BsOverlayVersion"));
+    Check(versionSign != nullptr, "the version sign can be shown");
+    if (versionSign) {
+        versionSign(TRUE);
+        Frame();
+        Check(Frame("version.bmp") != plain, "the version is on the main menu");
+        versionSign(FALSE);
+        Check(Frame() == plain, "and nowhere else");
+    }
     show(TRUE);
     std::vector<unsigned> button = Frame("button.bmp");
     button = Frame("button.bmp");
@@ -174,7 +183,9 @@ int main(int argc, char** argv)
     sign.seen = false;
     Frame();
     Sleep(250);
-    Check(count(Frame(), red) == 0, "nothing is drawn for a friend behind a wall");
+    sign.metres = 17;
+    Frame();
+    Check(count(Frame("wall.bmp"), red) == 0, "no bars are drawn for a friend behind a wall");
     sign.life = 30;
     Frame();
     Sleep(250);
@@ -193,7 +204,19 @@ int main(int argc, char** argv)
     sign.paused = true;
     sign.camera.rotation[1] = 32768;
     std::vector<unsigned> behind = Frame();
-    Check(count(behind, red) == 0, "nothing is drawn for a friend behind you");
+    Check(count(behind, red) == 0, "no sign is drawn for a friend behind you");
+    if (!plainLook) {
+        Check(Frame("arrowback.bmp") != unnamed, "but an arrow is");
+        sign.camera.rotation[1] = 16384;
+        Frame(), Frame("arrowleft.bmp");
+        sign.camera.rotation[1] = -12000;
+        Frame(), Frame("arrowright.bmp");
+        sign.elsewhere = true;
+        Frame(), Frame("elsewhere.bmp");
+        sign.elsewhere = false;
+        sign.camera.rotation[1] = 0;
+        Frame(), Frame("tagmetres.bmp");
+    }
     // Reviving, both ways round.
     if (auto help = reinterpret_cast<void (*)(const HelpSign*)>(GetProcAddress(dll, "BsOverlayHelp"))) {
         signOn = false;
@@ -268,6 +291,66 @@ int main(int argc, char** argv)
     said = taken();
     Check(said && !strcmp(said, "dismiss"), "Enter closes an error");
     j.error = false;
+    join(new JoinScreen());
+    auto lobby = reinterpret_cast<void (*)(const LobbyScreen*)>(GetProcAddress(dll, "BsOverlayLobby"));
+    auto friends = reinterpret_cast<void (*)(const FriendsScreen*)>(GetProcAddress(dll, "BsOverlayFriends"));
+    auto picture = reinterpret_cast<void (*)(uint64_t, int, int, const unsigned*)>(GetProcAddress(dll, "BsOverlayPicture"));
+    if (!plainLook) {
+        std::vector<unsigned> face(64 * 64);
+        for (unsigned i = 0; i < face.size(); ++i) face[i] = 0xFF000000 | (i % 64 * 4) | (i / 64 * 4) << 8 | 0x500000;
+        picture(1, 64, 64, face.data());
+        picture(103, 64, 64, face.data());
+        LobbyScreen l;
+        l.show = l.host = l.saved = true;
+        l.me = "Hosty", l.meId = 1, l.password = "little-fish", l.line = "Invite a friend, or tell them the password.";
+        lobby(&l);
+        Frame();
+        Check(Frame("lobby.bmp") != plain, "the lobby is drawn");
+        auto pressed = [&](const char* id, const char* want) {
+            while (taken()) {}
+            click(id);
+            const char* got = taken();
+            Check(got && !strcmp(got, want), want);
+        };
+        pressed("newgame", "newgame");
+        pressed("continue", "continue");
+        pressed("loadgame", "loadgame");
+        pressed("leavelobby", "leavelobby");
+        SendMessageW(window, WM_KEYDOWN, VK_ESCAPE, 1);
+        Check(!taken(), "Escape does not leave the lobby by itself");
+        SendMessageW(window, WM_KEYDOWN, VK_DOWN, 1);
+        SendMessageW(window, WM_KEYDOWN, VK_RETURN, 1);
+        const char* first = taken();
+        Check(first && !strcmp(first, "invite"), "the arrow keys go round");
+        l.friendIn = true, l.friendName = "Guesty McGuestface the Third", l.friendId = 2, l.line = "Pick how to start. You go in together.";
+        lobby(&l);
+        Frame();
+        Frame("lobby2.bmp");
+        l.host = false, l.line = "Waiting for Hosty to start the game...";
+        lobby(&l);
+        Frame();
+        Frame("lobby3.bmp");
+        FriendsScreen f;
+        f.show = true;
+        const char* names[] = {"Atlas", "Brigid", "Dr. Steinman", "Sander C.", "Peach W", "A Very Long Steam Name That Does Not Fit In One Row At All", "\xE3\x82\xA2\xE3\x83\x88", "Andrew", "Bill", "Julie", "Diane"};
+        for (int i = 0; i < 11; ++i) f.rows.push_back({100ull + i, names[i], i < 2 ? 4 : i < 4 ? 3 : i < 7 ? 2 : i < 8 ? 1 : 0, i == 1});
+        friends(&f);
+        Frame();
+        Check(Frame("friends.bmp") != plain, "the friend list is drawn over it");
+        pressed("row2", "invite:102");
+        pressed("steam", "steam");
+        SendMessageW(window, WM_MOUSEWHEEL, MAKEWPARAM(0, static_cast<WORD>(-120)), 0);
+        pressed("row0", "invite:102");
+        for (char c : {'D', 'I', 'A'}) SendMessageW(window, WM_KEYDOWN, c, 1);
+        Frame("friends2.bmp");
+        pressed("row0", "invite:110");
+        SendMessageW(window, WM_KEYDOWN, VK_ESCAPE, 1);
+        const char* closes = taken();
+        Check(closes && !strcmp(closes, "closefriends"), "Escape closes the list");
+        friends(new FriendsScreen());
+        lobby(new LobbyScreen());
+        Check(Frame()[middle] == plain[middle], "both go away");
+    }
     j.blocking = false;
     join(&j);
     Frame();

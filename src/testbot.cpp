@@ -1,3 +1,4 @@
+#include "menu.h"
 #include <cmath>
 // Test build only: keeps a copy running while another window is in front, and
 // does what lines in bscoop-bot-host.txt / bscoop-bot-guest.txt say.
@@ -136,7 +137,12 @@ void Do(char* line)
         for (uint32_t i = 400000; i--;) {
             uint32_t o = ObjectAt(i);
             char cls[64];
-            if (!o || NameSuffix(o) != atoi(w[1]) || !NameText(NameNumber(ClassOf(o)), cls, sizeof cls) || strcmp(cls, "Script")) continue;
+            char label[64] = "";
+            static Field in = {"Actor", "XLevel", 0};
+            if (!in.at) FindFields(&in, 1);
+            if (!o || !NameText(NameNumber(ClassOf(o)), cls, sizeof cls) || strcmp(cls, "Script") || Get(o + in.at) != Get(PlayerObject() + in.at)) continue;
+            NameText(static_cast<int>(Get(o + g_f[4].at)), label, sizeof label);  // by number or by label
+            if (atoi(w[1]) ? NameSuffix(o) != atoi(w[1]) : _stricmp(label, w[1])) continue;
             Log("bot: run #%u %s", i, StoryTestStart(o) ? "ok" : "not started");
             break;
         }
@@ -161,6 +167,21 @@ void Do(char* line)
         }
         fclose(out);
         Log("bot: state written");
+    }
+    else if (what == "use" && w.size() >= 2) {  // use <label>: as if this player had used every thing of that label
+        static Field label[] = {{"Actor", "Label", 0}, {"Actor", "XLevel", 0}};
+        if (!label[0].at) FindFields(label, 2);
+        const char* on = w.size() > 2 ? w[2] : "OnUsed";
+        for (uint32_t i = 0; i < 400000; ++i) {
+            uint32_t o = ObjectAt(i);
+            char text[64] = "", path[128];
+            if (!o || !IsKind(o, "Actor") || Get(o + label[1].at) != Get(PlayerObject() + label[1].at)) continue;
+            NameText(static_cast<int>(Get(o + label[0].at)), text, sizeof text);
+            if (_stricmp(text, w[1]) || !ScriptHas(o, NameOfText(on))) continue;
+            PathText(o, path, sizeof path);
+            Code c;
+            Log("bot: use %s_%d %s", path, NameSuffix(o), ScriptCall(o, NameOfText(on), c.Object(PlayerObject())) ? "ok" : "failed");
+        }
     }
     else if (what == "volumes") {
         for (uint32_t i = 0; i < 400000; ++i) {
@@ -276,6 +297,8 @@ void Do(char* line)
         g_waitUntil = GetTickCount64() + atoi(w[2]) + 60;
     } else if (what == "keys") {
         Log("bot: keys asked: keyboard %u %u, others %u %u", g_keyAsked[0].load(), g_keyAsked[1].load(), g_keyAsked[2].load(), g_keyAsked[3].load());
+    } else if (what == "menu" && w.size() >= 2) {  // menu fresh1: a new game, as if chosen there
+        MenuGo(w[1]);
     } else if (what == "save") {
         WorldTestSave(g_engineNow, w.size() > 1);
     } else if (what == "exec" && w.size() >= 2) {  // exec LOADGAME name

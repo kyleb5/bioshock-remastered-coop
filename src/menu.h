@@ -17,6 +17,17 @@ struct MenuPage {
 };
 void MenuSetPage(const MenuPage& page);
 void MenuSetSetter(void* setVariable);  // for the test program
-void MenuHookTick();         // installs the listener once the game has set its own
+bool MenuHooked();  // the game has set up its menus, and so its drawing
+void MenuHookTick();        // installs the listener once the game has set its own
+void MenuSetGuest(bool guest);
+void MenuSetMate(bool mate);  // a friend is in the game: INVITE FRIEND becomes GO TO FRIEND  // in a friend's game: the pause menu has no SAVE and LOAD
+// Has the start screen do something: "continue", "new" and "load" choose its own
+// entries; "fresh0" to "fresh3" start a new game at once on that difficulty.
+void MenuGo(const char* what);
+void MenuFresh(int level);  // the same new game, but also with the start screen covered by a box of the game's own
+void MenuOnFrame();         // from the game's own thread
+bool MenuStartScreen();  // it is up
+int MenuNewGame();       // once, when the player starts a new game: its difficulty; otherwise -1
+bool MenuOnMain();          // the main menu is up, not a loading screen
 bool MenuPageWorks();        // true once the CO-OP page has been open
 bool MenuPageShowing();      // true while it is open

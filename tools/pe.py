@@ -1,7 +1,7 @@
 """Read-only helpers for looking around the game's program file."""
 import re, struct, subprocess, sys, os, glob
 
-EXE = r'E:/SteamLibrary/steamapps/common/BioShock Remastered/Build/Final/BioshockHD.exe'
+EXE = r'C:/Program Files (x86)/Steam/steamapps/common/BioShock Remastered/Build/Final/BioshockHD.exe'
 data = open(EXE, 'rb').read()
 _pe = struct.unpack_from('<I', data, 0x3c)[0]
 BASE = struct.unpack_from('<I', data, _pe + 24 + 28)[0]

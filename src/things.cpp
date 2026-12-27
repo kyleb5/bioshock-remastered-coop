@@ -206,6 +206,24 @@ void Loose(uint64_t now)
 
 }  // namespace
 
+// The game's own line of sight goes straight through a shut door.
+bool ThingsDoorBetween(const float a[3], const float b[3])
+{
+    const float dx = b[0] - a[0], dy = b[1] - a[1], length = dx * dx + dy * dy;
+    if (length < 1) return false;
+    for (auto& p : g_things) {
+        if (!p.second.door || !Still(p.first, p.second)) continue;
+        if (Is(p.first, kMoving) || Is(p.first, kHeldOpen) || Is(p.first, kBroken)) continue;  // open
+        float at[3];
+        if (!Peek(at, p.first + g_f[kLocation].at, sizeof at)) continue;
+        const float t = ((at[0] - a[0]) * dx + (at[1] - a[1]) * dy) / length;
+        if (t <= 0 || t >= 1) continue;
+        const float x = a[0] + t * dx - at[0], y = a[1] + t * dy - at[1], z = a[2] + t * (b[2] - a[2]) - at[2];
+        if (x * x + y * y < 110 * 110 && z > -200 && z < 300) return true;
+    }
+    return false;
+}
+
 void ThingsPrepare(bool together, bool host)
 {
     uint32_t player = PlayerObject();

@@ -48,7 +48,7 @@ public:
     uint64_t Peer() const { return peer_; }
     Fail Why() const { return fail_; }  // why joining or playing ended
     // Host: tells the friend what they are waiting for. Friend: reads it.
-    void SetNotice(HostNotice n) { notice_ = n; }
+    void SetNotice(HostNotice n) { if (n != notice_) noticeAt_ = 0; notice_ = n; }  // a change goes out at once
     HostNotice Notice() const { return notice_; }
     // Friend: already in the host's world, so a reconnect must not load it again.
     void SetInside(bool inside) { inside_ = inside; }

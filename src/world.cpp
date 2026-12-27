@@ -23,6 +23,8 @@ std::atomic<bool> g_loadedOwn{false};
 void *g_testSelf = nullptr, *g_testOut = nullptr;
 std::atomic<bool> g_testing{false}, g_testLoad{false};
 std::wstring g_testName;
+std::atomic<bool> g_visiting{false};
+std::atomic<uint64_t> g_freshAsked{0};
 std::atomic<bool> g_hosts{false};           // the level being played came from the host
 std::atomic<const char*> g_news{nullptr};
 std::mutex g_worldLock;
@@ -154,7 +156,8 @@ void WorldInit(const WorldEngine& engine, const wchar_t* saveFolder, const wchar
     g_load = LoadStep::None;
     g_hosts = false;
     g_news = nullptr;
-    if (!g_folder.empty()) DeleteFileW(File(kJoin).c_str());  // left from an earlier run
+    if (!g_folder.empty())
+        for (const wchar_t* name : {kShare, kJoin}) DeleteFileW(File(name).c_str());  // left from an earlier run
 }
 
 std::atomic<bool> g_midScene{false};
@@ -225,6 +228,14 @@ bool WorldAskLoad(std::vector<uint8_t> bytes)
     return true;
 }
 
+bool WorldAskFresh()
+{
+    if (!g_engine.assign || !WorldBackUp()) return false;
+    g_load = LoadStep::Reading;
+    g_freshAsked = GetTickCount64();
+    return true;
+}
+
 LoadStep WorldLoading() { return g_load; }
 void WorldTestMode(const wchar_t* name) { g_testName = name; g_testing = true; }
 void WorldTestLoad() { g_testLoad = true; }
@@ -237,8 +248,25 @@ bool WorldMaySave(const wchar_t* name)
 {
     if (name && wcscmp(name, kShare) == 0 && !g_hosts) return true;  // our own copy, removed once read
     if (!g_hosts && !g_testing) return true;
-    Log("world: kept the game from saving \"%ls\" (this is the host's world)", name ? name : L"");
-    g_news = "Saving is off in a friend's game. Your own saves are safe.";
+    bool asked = !name || wcsncmp(name, L"AutoSave", 8) != 0;  // by the player, not by the game itself
+#ifdef BSCOOP_VIEWTEST
+    // To try saving in a test: it makes new files only, never the autosave.
+    if (!g_hosts && asked && GetFileAttributesW(L"bscoop-testsave") != INVALID_FILE_ATTRIBUTES) return true;
+#endif
+    Log("world: kept the game from saving \"%ls\" (%s)", name ? name : L"", g_hosts ? "this is the host's world" : "a test window");
+    if (asked) g_news = g_hosts ? "Only the host can save the game. Your own things are kept for you."
+                                : "This is a test window: saving is switched off here.";
+    return false;
+}
+
+void WorldVisiting(bool on) { g_visiting = on; }
+
+// While with a friend, loading would put this player in a world of their own.
+bool WorldMayLoad(const wchar_t* name)
+{
+    if (!g_visiting || !g_hosts || (name && wcscmp(name, kJoin) == 0)) return true;
+    Log("world: kept this player from loading \"%ls\"; only the host can", name ? name : L"");
+    g_news = "Only the host can load a save.";
     return false;
 }
 
@@ -273,17 +301,31 @@ void WorldAfterLoad(const wchar_t* name)
     if (g_load == LoadStep::Reading) g_load = LoadStep::Read;
 }
 
-void WorldCommand(const wchar_t* command)
+bool WorldCommand(const wchar_t* command)
 {
-    if (!command) return;
+    if (!command) return true;
     while (*command == L' ') ++command;
     auto is = [&](const wchar_t* word) { return _wcsnicmp(command, word, wcslen(word)) == 0; };
     bool menu = is(L"ENTEREDMAINMENU"), start = is(L"START ") || is(L"OPEN ") || is(L"DISCONNECT");
-    if (!menu && !start && !is(L"LOADGAME")) return;
+    bool load = is(L"LOADGAME"), quick = is(L"NATIVEQUICKLOAD");
+    if (!menu && !start && !load && !quick) return true;
     Log("game command: %.80ls", command);
+    if (load || quick) {
+        const wchar_t* name = load && command[8] == L' ' ? command + 9 : command;  // LOADGAME name, LOADGAMEFROMINDEX n
+        return WorldMayLoad(name);
+    }
     if (menu) g_atMenu = true;
+    if (is(L"OPEN 0-LIGHTHOUSE") && GetTickCount64() - g_freshAsked.exchange(0) < 15000) {
+        std::lock_guard<std::mutex> hold(g_worldLock);
+        g_world.clear();
+        g_hosts = true;  // before the level starts: it may set off an autosave
+        g_load = LoadStep::Read;
+        Log("world: starting a new game together with the host; saving is off");
+        return true;
+    }
     // Travelling between levels does not come through here; these are menu choices.
     if ((menu || start) && g_hosts.exchange(false)) Log("world: out of the host's world; saving is on again");
+    return true;
 }
 
 namespace {
@@ -303,6 +345,24 @@ int __fastcall MySave(void* self, void*, const wchar_t* name, int a, int b)
     if (g_beforeSave) g_beforeSave();
     return g_saveOn(self, name, a, b);
 }
+// Changing levels stores the one being left, to be found again as it was.
+uint8_t* g_travelOn = nullptr;
+void __cdecl Leaving()
+{
+#ifdef BSCOOP_VIEWTEST
+    if (GetFileAttributesW(L"bscoop-testleave") != INVALID_FILE_ATTRIBUTES) return;  // leaves the body behind, as older versions did
+#endif
+    if (g_beforeSave) g_beforeSave();
+}
+__declspec(naked) void MyTravel()
+{
+    __asm {
+        pushad
+        call Leaving
+        popad
+        jmp dword ptr [g_travelOn]
+    }
+}
 int __fastcall MyClean(void* self, void*, const wchar_t* name, int a)
 {
     return WorldMaySave(name) ? g_cleanOn(self, name, a) : 0;
@@ -311,6 +371,7 @@ int __fastcall MyLoad(void* self, void*, const wchar_t* name)
 {
     std::wstring kept = name ? name : L"";  // the game empties its own copy
     Log("world: the game is loading \"%ls\"", kept.c_str());
+    if (!WorldMayLoad(kept.c_str())) return 0;
     WorldBeforeLoad(kept.c_str());
     if (!g_hosts) g_loadedOwn = true;
     int result = g_loadOn(self, name);
@@ -320,7 +381,7 @@ int __fastcall MyLoad(void* self, void*, const wchar_t* name)
 int __fastcall MyExec(void* self, void*, const wchar_t* command, void* out)
 {
     if (g_testing) g_testSelf = self, g_testOut = out;
-    WorldCommand(command);
+    if (!WorldCommand(command)) return 1;  // dealt with
     return g_execOn(self, command, out);
 }
 
@@ -373,6 +434,8 @@ bool WorldGuard(uint8_t* base)
         g_execOn = reinterpret_cast<ExecFn>(*exec);
         InterlockedExchangePointer(exec, reinterpret_cast<void*>(&MyExec));
         VirtualProtect(exec, sizeof *exec, old, &old);
+        g_travelOn = static_cast<uint8_t*>(Detour(at(0x10DE0D20), plain, 5, reinterpret_cast<void*>(&MyTravel)));
+        if (!g_travelOn) return false;
         g_saveOn = reinterpret_cast<SaveFn>(Detour(at(0x10DE1B70), plain, 5, reinterpret_cast<void*>(&MySave)));
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
@@ -394,7 +457,9 @@ void WorldOnFrame(void* engine, bool clear)
         else if (g_testSelf) MyExec(g_testSelf, nullptr, (L"LOADGAME " + g_testName).c_str(), g_testOut);  // as the menu does: keeps the other levels
         else CallLoad(engine, g_testName.c_str());
     }
-    if (g_save == 1 && clear && (SaveAllowed() || (g_midScene && PlayerAlive()))) {
+    // A scene may have begun just after the copy was asked for; its end can be a long way off.
+    const bool scene = g_midScene || (g_askedAt && GetTickCount64() - g_askedAt > 3000);
+    if (g_save == 1 && clear && (SaveAllowed() || (scene && PlayerAlive()))) {
         Log("world: saving a copy for your friend%s", SaveAllowed() ? "" : ", in the middle of a scene");
         bool ok = CallSave(engine);
         g_save = ok ? 2 : 3;
@@ -407,30 +472,39 @@ void WorldOnFrame(void* engine, bool clear)
 }
 
 namespace {
-std::atomic<uint64_t> g_wantedAt{0}, g_sharedAt{0};
-std::atomic<bool> g_friendPaused{false};
+std::atomic<uint64_t> g_ranAt{0}, g_wantedAt{0}, g_sharedAt{0}, g_heldAt{0};
+std::atomic<bool> g_friendPaused{false}, g_ride{false};
 constexpr uint64_t kWantLasts = 300, kShareLasts = 2000;
 using PausedFn = int(__thiscall*)(void*);
 PausedFn g_paused = nullptr;
+bool RideWaits(uint64_t now) { return g_ride && g_friendPaused && g_sharedAt && now - g_sharedAt < kShareLasts; }
 
 int __fastcall MyPaused(void* level, void*) { return PauseAnswer(g_paused(level), GetTickCount64()); }
 }  // namespace
 
 int PauseAnswer(int games, uint64_t now)
 {
-    if (!games) return 0;
+    g_ranAt = now;
+    const bool held = g_heldAt && now - g_heldAt < kShareLasts;
+    if (!games) return held || RideWaits(now);
     g_wantedAt = now;
+    if (held) return games;
     // Without word from the co-op side the game pauses as it always did.
     bool together = g_sharedAt && now - g_sharedAt < kShareLasts;
-    return together && !g_friendPaused ? 0 : games;
+    return together && !g_friendPaused && !g_ride ? 0 : games;
 }
 
-void PauseShare(bool together, bool friendPaused)
+void PauseShare(bool together, bool friendPaused, bool ride)
 {
+    g_ride = ride;
     g_friendPaused = friendPaused;
     g_sharedAt = together ? GetTickCount64() : 0;
 }
 
+void PauseHold(bool on) { g_heldAt = on ? GetTickCount64() : 0; }
+bool PauseHeld() { return (g_heldAt && GetTickCount64() - g_heldAt < kShareLasts) || (RideWaits(GetTickCount64()) && !PauseWanted()); }
+
+bool PauseAsked() { return g_ranAt && GetTickCount64() - g_ranAt < 700; }
 bool PauseWanted() { return g_wantedAt && GetTickCount64() - g_wantedAt < kWantLasts; }
 
 // ULevel::IsPaused, in the level's own table.

@@ -1,5 +1,6 @@
 // Hooks IDXGISwapChain::Present and draws a small panel. The panel is painted
 // with GDI into a bitmap, uploaded to a texture and drawn as one quad.
+#include "version.h"
 #include "overlay.h"
 #include "friendface.h"
 #include "dumper.h"
@@ -16,6 +17,8 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <deque>
+#include <map>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -24,7 +27,7 @@ namespace {
 
 // ---- state ----------------------------------------------------------------
 
-std::atomic<bool> g_showButton{false}, g_open{false}, g_dirty{true}, g_openRequest{false};
+std::atomic<bool> g_showVersion{false}, g_showButton{false}, g_open{false}, g_dirty{true}, g_openRequest{false};
 std::atomic<int> g_command{0};
 const char* const kCommands[] = {nullptr, "host", "join", "invite", "leave", "cancel", "dismiss"};
 
@@ -43,7 +46,11 @@ JoinScreen g_join;                    // under g_lock
 std::string g_notice;                 // under g_lock
 std::atomic<uint64_t> g_noticeUntil{0};
 std::atomic<bool> g_joinShown{false}, g_joinModal{false}, g_joinError{false};
-bool Modal() { return g_open || g_joinModal; }  // the mod has the mouse and keyboard
+bool Rooms();
+std::atomic<uint64_t> g_keysHeldAt{0};
+std::atomic<bool> g_keyTried{false};
+bool KeysHeld() { return g_keysHeldAt && GetTickCount64() - g_keysHeldAt < 1000; }
+bool Modal() { return g_open || g_joinModal || Rooms() || KeysHeld(); }  // the mod has the mouse and keyboard
 POINT g_mouse = {};                 // in back buffer pixels
 UINT g_width = 1280, g_height = 720;  // back buffer
 float g_scale = 1.0f;
@@ -193,8 +200,10 @@ void Click(POINT at)
     g_dirty = true;
 }
 
+void AskFor(const std::string& what);
 void Act(const std::string& id)
 {
+        if (id == "saved") return AskFor(id);
         g_typing = id == "password";
         if (id == "reveal") g_reveal = !g_reveal;
         else if (id == "paste") Paste();
@@ -247,10 +256,17 @@ void TypeKey(WPARAM wp, LPARAM lp)
     }
 }
 
+void RoomInput(UINT m, WPARAM wp, LPARAM lp);
 LRESULT CALLBACK WindowProc(HWND w, UINT m, WPARAM wp, LPARAM lp)
 {
     if (m >= WM_MOUSEFIRST && m <= WM_MOUSELAST && m != WM_MOUSEWHEEL && m != WM_MOUSEHWHEEL)
         g_mouse = ToBackBuffer(lp);
+
+    if (KeysHeld()) {
+        if ((m == WM_KEYDOWN && !(lp & (1 << 30))) || m == WM_LBUTTONDOWN || m == WM_RBUTTONDOWN) g_keyTried = true;
+        if (m == WM_INPUT) return DefWindowProcW(w, m, wp, lp);
+        if (m == WM_KEYDOWN || m == WM_CHAR || (m >= WM_MOUSEFIRST && m <= WM_MOUSELAST)) return 0;
+    }
 
     if (g_menuTyping) {
         // Typing ends on Enter, Escape, a click, or when the page is gone.
@@ -266,6 +282,10 @@ LRESULT CALLBACK WindowProc(HWND w, UINT m, WPARAM wp, LPARAM lp)
         }
     }
 
+    if (Rooms()) {
+        if ((m >= WM_MOUSEFIRST && m <= WM_MOUSELAST) || (m >= WM_KEYFIRST && m <= WM_KEYLAST)) return RoomInput(m, wp, lp), 0;
+        return m == WM_INPUT ? DefWindowProcW(w, m, wp, lp) : Forward(w, m, wp, lp);
+    }
     if (g_joinModal) {
         RECT b = JoinButtonRect();
         bool press = (m == WM_LBUTTONDOWN || m == WM_LBUTTONDBLCLK) && PtInRect(&b, g_mouse);
@@ -559,6 +579,8 @@ void DrawJoinButton(const std::wstring& label)
 }
 
 // Like the game's own loading screen, which follows it.
+#include "rooms.h"
+
 void DrawJoining(const JoinScreen& j)
 {
     static Line top_, title, line;
@@ -676,6 +698,24 @@ void DrawHelp()
 }
 
 // The joining screen, an error, or a message, in the game's own look.
+// At the bottom right of the main menu.
+void DrawVersion()
+{
+    static Line version, by;
+    const float u = g_unit, right = g_width - 40 * u;
+    g_context->VSSetShader(g_artVs, nullptr, 0);
+    g_context->PSSetShader(g_artPs, nullptr, 0);
+    // Written around its middle; the width is known once it has been drawn.
+    auto say = [&](Line& l, const wchar_t* text, float y, float size, Colour c) {
+        if (!l.image.view) g_fade = 0, Say(l, kTextFont, text, 0, y, size, c), g_fade = 1;
+        Say(l, kTextFont, text, right - l.image.w / 2.0f, y, size, c);
+    };
+    say(version, L"CO-OP version " BSCOOP_VERSION, g_height - 92 * u, 24 * u, kGold);
+    say(by, L"Made Possible By Jyle", g_height - 60 * u, 20 * u, kPaper);
+    g_context->VSSetShader(g_vs, nullptr, 0);
+    g_context->PSSetShader(g_ps, nullptr, 0);
+}
+
 void DrawStyled(bool notice)
 {
     static ULONGLONG since = 0;
@@ -695,8 +735,11 @@ void DrawStyled(bool notice)
     g_context->VSSetConstantBuffers(0, 1, &g_artPart);
     g_context->PSSetConstantBuffers(0, 1, &g_artPart);
     g_fade = 1;
-    if (g_helpKind && !g_joinModal) DrawHelp();
-    if (j.show && j.blocking) {
+    if (g_helpKind && !g_joinModal && !Rooms()) DrawHelp();
+    if (Rooms()) {
+        DrawRooms();
+        if (notice) DrawStrip(noticeText, said, 20 * g_unit);
+    } else if (j.show && j.blocking) {
         g_fade = (std::min)(1.0f, (now - since) / 250.0f);
         if (j.error) DrawFailed(j);
         else DrawJoining(j);
@@ -997,6 +1040,7 @@ bool ComposeTag(const FriendTag& t)
     else if (t.paused) Say(word, kTitleFont, L"PAUSED", mid, 4 * u, 22 * u, kGold);
     std::wstring who = Wide(t.name);
     CharUpperW(&who[0]);
+    if (t.metres >= 0) who += L"   " + std::to_wstring(t.metres) + L" M";
     float size = 21 * u;
     Letters measure = ArtText(kButtonFont, who, size);
     if (measure.w > w - 8 * u) size *= (w - 8 * u) / measure.w;  // a long name is made smaller, not cut
@@ -1022,7 +1066,7 @@ bool TagReady(const FriendTag& t)
     static float scale = 0;
     int style = g_styled ? 2 : 1;
     if (g_tagImage.view && g_tagStyle == style && scale == g_scale && painted.name == t.name && painted.health == t.health &&
-        painted.eve == t.eve && painted.paused == t.paused && painted.life == t.life)
+        painted.eve == t.eve && painted.paused == t.paused && painted.life == t.life && painted.metres == t.metres)
         return true;
     painted = t;
     scale = g_scale;
@@ -1065,6 +1109,74 @@ void DrawShots(const FriendTag& t)
     g_context->PSSetShader(g_ps, nullptr, 0);
 }
 
+// The game's own metal and gold, as an arrow head pointing any way.
+bool PaintArrow(Image& to, int size, float right, float down, Colour c)
+{
+    std::vector<uint32_t> px(static_cast<size_t>(size) * size);
+    const float half = size / 2.0f;
+    // How far inside the head a point is, in pixels; its notch makes it an arrow and not a wedge.
+    auto inside = [&](float x, float y, float grow) {
+        const float along = (x * right + y * down) / half, across = std::fabs(-x * down + y * right) / half;
+        const float side = (0.86f - along) * 0.62f - across, notch = along + 0.62f - (0.62f - (std::min)(across, 0.62f)) * 0.55f;
+        return (std::min)(side * 0.85f, notch) * half + grow;
+    };
+    auto part = [](float v) { return v < 0 ? 0.0f : v > 1 ? 1.0f : v; };
+    for (int y = 0; y < size; ++y)
+        for (int x = 0; x < size; ++x) {
+            const float fx = x + 0.5f - half, fy = y + 0.5f - half;
+            const float body = part(inside(fx, fy, -half * 0.10f) + 0.5f), edge = part(inside(fx, fy, 0) + 0.5f);
+            const float shine = 1.12f - 0.5f * (y + 0.5f) / size;  // lit from above, like the game's lettering
+            auto mix = [&](float v) { return static_cast<uint32_t>(255 * (std::min)(1.0f, v * shine) * body + 0.5f); };
+            px[y * size + x] = static_cast<uint32_t>(255 * (std::max)(body, edge * 0.85f)) << 24 | mix(c.b) << 16 | mix(c.g) << 8 | mix(c.r);
+        }
+    return Upload(to, size, size, px.data());
+}
+
+// Where the friend is when they are not in plain view: an arrow at the edge of the
+// screen, or a small mark on the wall between, and how far.
+void DrawWay(const FriendTag& t, float shown)
+{
+    static Image arrow;
+    static Line metres, away;
+    static int painted = -1;
+    if (!g_styled || shown <= 0) return;
+    g_context->VSSetShader(g_artVs, nullptr, 0);
+    g_context->PSSetShader(g_artPs, nullptr, 0);
+    g_context->VSSetConstantBuffers(0, 1, &g_artPart);
+    g_context->PSSetConstantBuffers(0, 1, &g_artPart);
+    const float was = g_fade, u = g_unit, wide = static_cast<float>(g_width), high = static_cast<float>(g_height);
+    g_fade = 0.92f * shown;
+    const Colour gold = {0.93f, 0.76f, 0.44f}, red = {0.95f, 0.27f, 0.19f}, colour = t.life && t.life <= 100 ? red : gold;
+    if (t.elsewhere) {
+        std::wstring who = Wide(t.name);
+        CharUpperW(&who[0]);
+        Say(away, kButtonFont, who + L" IS IN ANOTHER PLACE", wide / 2, 34 * u, 20 * u, gold);
+    } else {
+        float x, y, depth, right = 0, down = 1;
+        bool on = OnScreen(t.camera, t.head, wide / high, x, y, depth) && x > 0.03f && x < 0.97f && y > 0.05f && y < 0.93f;
+        if (on) {
+            x *= wide, y *= high;
+        } else {
+            OffScreen(t.camera, t.head, right, down);
+            // From the middle to the edge, a little inside it.
+            const float rx = wide * 0.5f - 74 * u, ry = high * 0.5f - 92 * u;
+            const float reach = (std::min)(std::fabs(right) > 0.001f ? rx / std::fabs(right) : 1e9f, std::fabs(down) > 0.001f ? ry / std::fabs(down) : 1e9f);
+            x = wide / 2 + right * reach, y = high / 2 + down * reach;
+        }
+        const int size = static_cast<int>((on ? 26 : 46) * u) | 1, turn = static_cast<int>(std::floor(std::atan2(down, right) * 32 / 3.14159265f + 0.5f));
+        const int key = (turn + 64) * 1000 + size + (colour.g < 0.5f ? 500000 : 0);
+        if (key != painted || !arrow.view) {
+            const float a = turn * 3.14159265f / 32;
+            if (PaintArrow(arrow, size, std::cos(a), std::sin(a), colour)) painted = key;
+        }
+        Put(arrow, std::floor(x - size / 2.0f), std::floor(y - size / 2.0f), static_cast<float>(size), static_cast<float>(size));
+        if (t.metres >= 0) Say(metres, kButtonFont, std::to_wstring(t.metres) + L" M", x, on ? y - size / 2.0f - 23 * u : y + size / 2.0f + 2 * u, (on ? 17 : 20) * u, colour);
+    }
+    g_fade = was;
+    g_context->VSSetShader(g_vs, nullptr, 0);
+    g_context->PSSetShader(g_ps, nullptr, 0);
+}
+
 void DrawTag(const FriendTag& t)
 {
     // Only while the friend is in plain view, unless they are down and need finding.
@@ -1075,9 +1187,13 @@ void DrawTag(const FriendTag& t)
     if (shown < 0 || now - last > 1000) shown = want;
     else shown = want > shown ? (std::min)(want, shown + step) : (std::max)(want, shown - step);
     last = now;
-    if (shown <= 0) return;
+    if (t.elsewhere) return DrawWay(t, 1);
     float x, y, depth;
-    if (!OnScreen(t.camera, t.head, static_cast<float>(g_width) / g_height, x, y, depth) || depth > 6000) return;
+    const bool on = OnScreen(t.camera, t.head, static_cast<float>(g_width) / g_height, x, y, depth) && depth <= 6000;
+    const bool edge = !on || x < 0.0f || x > 1.0f || y < 0.0f || y > 1.02f;
+    if (edge) return t.metres >= 2 || t.life ? DrawWay(t, 1) : void();  // right beside one another there is nothing to find
+    if (shown < 1) DrawWay(t, 1 - shown);
+    if (shown <= 0) return;
     if (!TagReady(t)) return;
     float size = 500.0f / depth;
     size = size > 1.0f ? 1.0f : size < 0.55f ? 0.55f : size;
@@ -1180,7 +1296,8 @@ void Draw(IDXGISwapChain* chain)
     auto source = g_tagSource.load();
     bool tagged = source && source(tag);
     bool notice = GetTickCount64() < g_noticeUntil;
-    if (!g_open && !g_showButton && !tagged && !g_joinShown && !notice && !g_helpKind) return;
+    const bool version = g_showVersion && !g_joinShown && !Rooms();
+    if (!g_open && !g_showButton && !version && !tagged && !g_joinShown && !notice && !g_helpKind && !Rooms()) return;
     if (!g_device) {
         if (!CreateResources(chain)) {
             g_broken = true;
@@ -1199,7 +1316,7 @@ void Draw(IDXGISwapChain* chain)
         if (!Repaint() || !PaintCursor()) return;
     }
     g_unit = scale;
-    bool styled = (g_joinShown || notice || g_helpKind) && MakeArt();
+    bool styled = (version || g_joinShown || notice || g_helpKind || Rooms()) && MakeArt();
     if (!styled && (g_joinShown || notice) && g_joinDirty.exchange(false) && !PaintJoin()) return;
 
     ID3D11Texture2D* back = nullptr;
@@ -1232,7 +1349,8 @@ void Draw(IDXGISwapChain* chain)
     int side = (static_cast<int>(g_width) - S(kStripW)) / 2;
     if (styled) {
         DrawStyled(notice);
-        if (g_joinModal) Quad(g_cursorImage, g_mouse.x, g_mouse.y);
+        if (version) DrawVersion();
+        if (g_joinModal || Rooms()) Quad(g_cursorImage, g_mouse.x, g_mouse.y);
     } else if (notice) {
         Quad(g_noticeImage, side, S(60));
     }
@@ -1428,6 +1546,7 @@ bool OverlayStart(const wchar_t* iniPath)
         void** vt = *reinterpret_cast<void***>(chain);
         g_present = reinterpret_cast<PresentFn>(vt[8]);
         started = Patch(&vt[8], reinterpret_cast<void*>(&Present), nullptr);
+        if (started) FriendFaceWatch(device);
         chain->Release();
         device->Release();
     }
@@ -1455,6 +1574,8 @@ void OverlayShowButton(bool show)
     if (g_showButton.exchange(show) != show && !show) SetOpen(false);  // a level has loaded
 }
 
+void OverlayShowVersion(bool show) { g_showVersion = show; }
+
 void OverlaySetStatus(const char* text)
 {
     std::lock_guard<std::mutex> hold(g_lock);
@@ -1464,7 +1585,46 @@ void OverlaySetStatus(const char* text)
     }
 }
 
-const char* OverlayTakeCommand() { return kCommands[g_command.exchange(0)]; }
+const char* OverlayTakeCommand()
+{
+    static std::string asked;
+    {
+        std::lock_guard<std::mutex> hold(g_roomLock);
+        if (!g_asked.empty()) {
+            asked = g_asked.front();
+            g_asked.pop_front();
+            return asked.c_str();
+        }
+    }
+    return kCommands[g_command.exchange(0)];
+}
+
+void OverlaySetLobby(const LobbyScreen& s)
+{
+    std::lock_guard<std::mutex> hold(g_roomLock);
+    g_lobby = s;
+    bool show = s.show && ArtReady();
+    if (show && !g_lobbyShown) g_picked = 0;
+    if (g_lobbyShown.exchange(show) != show && show && g_clipCursor) g_clipCursor(nullptr);
+}
+
+void OverlaySetFriends(const FriendsScreen& s)
+{
+    std::lock_guard<std::mutex> hold(g_roomLock);
+    g_friends = s;
+    bool show = s.show && ArtReady();
+    if (show && !g_friendsShown) g_search.clear(), g_friendAt = g_scroll = 0;
+    if (g_friendsShown.exchange(show) != show && show && g_clipCursor) g_clipCursor(nullptr);
+}
+
+void OverlaySetPicture(uint64_t id, int w, int h, std::vector<uint32_t> rgba)
+{
+    if (w <= 0 || h <= 0 || rgba.size() < static_cast<size_t>(w) * h) return;
+    std::lock_guard<std::mutex> hold(g_roomLock);
+    g_newFaces[id] = {w, h, std::move(rgba)};
+}
+
+bool OverlayStyled() { return ArtReady(); }
 void OverlayOpen() { g_openRequest = true; }
 bool OverlayWantsInput() { return Modal() || (g_menuTyping && MenuPageShowing()); }
 
@@ -1501,6 +1661,22 @@ bool OverlayPoint(const char* control, int* x, int* y)
         *x = (r.left + r.right) / 2;
         *y = (r.top + r.bottom) / 2;
         return true;
+    }
+    if (Rooms()) {
+        LobbyScreen l;
+        {
+            std::lock_guard<std::mutex> hold(g_roomLock);
+            l = g_lobby;
+        }
+        std::vector<Spot> spots = g_friendsShown ? FriendsSpots() : LobbySpots(l);
+        if (g_friendsShown) for (int i = 0; i < kRows; ++i) spots.push_back(RowSpot(i)), spots.back().id = "row" + std::to_string(i);
+        for (const Spot& s : spots) {
+            if (s.id != control) continue;
+            r = On(s);
+            *x = (r.left + r.right) / 2;
+            *y = (r.top + r.bottom) / 2;
+            return true;
+        }
     }
     bool found = strcmp(control, "open") == 0;
     if (found) r = ButtonRect();
@@ -1550,6 +1726,20 @@ void OverlaySetJoin(const JoinScreen& n)
     if (opening && g_clipCursor) g_clipCursor(nullptr);
 }
 
+void OverlayHoldKeys(bool on)
+{
+    if (on && !g_keysHeldAt) g_keyTried = false;
+    g_keysHeldAt = on ? GetTickCount64() : 0;
+}
+bool OverlayKeyTried() { return g_keyTried; }
+void OverlayPressKey()
+{
+    if (!g_window) return;
+    const LPARAM scan = 57 << 16;
+    PostMessageW(g_window, WM_KEYDOWN, VK_SPACE, scan | 1);
+    PostMessageW(g_window, WM_KEYUP, VK_SPACE, scan | 0xC0000001);
+}
+
 void OverlayNotice(const char* text)
 {
     {
@@ -1557,5 +1747,5 @@ void OverlayNotice(const char* text)
         g_notice = text;
     }
     g_joinDirty = true;
-    g_noticeUntil = GetTickCount64() + 6000;
+    g_noticeUntil = *text ? GetTickCount64() + 6000 : 0;
 }

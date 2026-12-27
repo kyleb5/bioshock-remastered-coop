@@ -79,7 +79,7 @@ std::wstring g_folder;         // the mod's own thread from here on
 Bag g_kept;
 std::vector<std::string> g_absent;  // bonuses this level cannot give; they stay in the file for the next one
 std::string g_written;
-bool g_arrived = false;
+bool g_arrived = false, g_newGame = false;
 
 template <class T> T& At(uint32_t object, uint32_t at) { return *reinterpret_cast<T*>(static_cast<uintptr_t>(object + at)); }
 
@@ -104,6 +104,28 @@ bool Read(const std::wstring& path, std::string& text)
     return true;
 }
 
+// An empty file whose date says when the friend last started a new game with this host.
+std::wstring Mark(uint64_t host)
+{
+    wchar_t name[40];
+    swprintf_s(name, L"\\%016llX.newgame", static_cast<unsigned long long>(host));
+    return g_folder + name;
+}
+
+void MarkNewGame(uint64_t host)
+{
+    CreateDirectoryW(g_folder.c_str(), nullptr);
+    DeleteFileW(Mark(host).c_str());  // the mod's own; made again so that its date is now
+    HANDLE f = CreateFileW(Mark(host).c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return;
+    FILETIME now;
+    GetSystemTimeAsFileTime(&now);
+    SetFileTime(f, nullptr, nullptr, &now);
+    CloseHandle(f);
+}
+
+uint64_t Number(const FILETIME& t) { return static_cast<uint64_t>(t.dwHighDateTime) << 32 | t.dwLowDateTime; }
+
 // The furthest that is not beyond where the host is now.
 bool Load(uint64_t host, const Bag& now, Bag& best)
 {
@@ -111,7 +133,9 @@ bool Load(uint64_t host, const Bag& now, Bag& best)
     HANDLE all = FindFirstFileW(File(host, "*").c_str(), &f);
     if (all == INVALID_HANDLE_VALUE) return false;
     bool found = false;
-    FILETIME when = {};
+    BagFile chosen = {};
+    WIN32_FILE_ATTRIBUTE_DATA mark = {};
+    const bool marked = GetFileAttributesExW(Mark(host).c_str(), GetFileExInfoStandard, &mark) != FALSE;
     do {
         std::string text;
         Bag b;
@@ -121,9 +145,10 @@ bool Load(uint64_t host, const Bag& now, Bag& best)
             continue;
         }
         if (!SameStory(b, now)) continue;
-        int ahead = StoryOrder(b.map) - StoryOrder(best.map);
-        if (found && (ahead < 0 || (ahead == 0 && CompareFileTime(&f.ftLastWriteTime, &when) < 0))) continue;
-        best = b, when = f.ftLastWriteTime, found = true;
+        const uint64_t written = Number(f.ftLastWriteTime);
+        BagFile file = {marked && written >= Number(mark.ftLastWriteTime), StoryOrder(b.map), written};
+        if (found && !BetterFile(file, chosen)) continue;
+        best = b, chosen = file, found = true;
     } while (FindNextFileW(all, &f));
     FindClose(all);
     return found;
@@ -446,7 +471,7 @@ void OrderProgress(const Bag& kept, const Bag& now, Orders& o)
 }  // namespace
 
 void BagFolder(const wchar_t* folder) { g_folder = folder; }
-void BagArrived() { g_arrived = true; }
+void BagArrived(bool fresh) { g_newGame = fresh, g_arrived = true; }
 
 const char* BagPrepare(uint64_t now, bool inside, uint64_t host, const char* level)
 {
@@ -510,7 +535,8 @@ const char* BagPrepare(uint64_t now, bool inside, uint64_t host, const char* lev
         g_kept = Bag();
         g_absent.clear();
         g_written.clear();
-        const bool known = Load(host, bag, kept);
+        if (g_newGame) MarkNewGame(host);
+        const bool known = !g_newGame && Load(host, bag, kept);
         LootArrived(kept.emptied);
         if (!known) {
             Log("bag: nothing kept for this part of this friend's game; starting with what they carry");

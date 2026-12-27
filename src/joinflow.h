@@ -35,7 +35,7 @@ inline FailText Explain(Fail f)
     return texts[f < Fail::kCount ? static_cast<size_t>(f) : 0];
 }
 
-enum class HostNotice : uint8_t { None, NotInLevel, Busy, Saving, CannotSave };
+enum class HostNotice : uint8_t { None, NotInLevel, Busy, Saving, CannotSave, LoadingSave };
 
 struct JoinInput {
     uint32_t attempt = 0;       // goes up with each try

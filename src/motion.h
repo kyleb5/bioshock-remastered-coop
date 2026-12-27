@@ -187,7 +187,7 @@ private:
             set(r, aim, V{19, 14, -17 + bob + breath} + kick + drop, {-0.7f, 0.8f, -0.7f}, {1, -0.06f, kick_ * 0.06f}, {0, 0, 1}, 46);
             set(l, aim, V{42, 1, -15 + bob + breath} + kick + drop, {0, -0.7f, -1}, {0.55f, 0.7f, 0.35f}, {-0.3f, -0.75f, 0.6f}, 40);
         } else if (s.weapon == kWrench) {
-            set(r, body, {17, 21, -29 + bob * 1.4f + breath + pitch_ * 0.08f}, {-0.8f, 0.5f, -0.8f}, {0.8f, -0.15f, 0.55f}, {-0.55f, 0, 0.8f}, 58);
+            set(r, body, {17, 21, -29 + bob * 1.4f + breath + pitch_ * 0.08f}, {-0.8f, 0.5f, -0.8f}, {1, -0.2f, 0.12f}, {-0.1f, 0.1f, 1}, 58);
         }
         Doing(p, s, at, set, body, aim);
     }

@@ -141,10 +141,34 @@ def before_switch(listing):
     assert len(hits) == 1, 'pause menu not as expected; nothing changed'
     return hits[0]
 
-def patch_pause_script(body):
+def pause_rows(tags, wanted):
+    """{slot: (y of the entry, y of its click area)} on one pause screen, as it will be."""
+    frame, lists, holder, hits = 1, {}, None, {}
+    for code, raw, body in tags:
+        if code == 39 and struct.unpack_from('<H', body)[0] in P_SLOTS:
+            new = patch_slots(body, P_STEP, P_ENTRY)
+            lists[struct.unpack_from('<H', body)[0]] = {
+                int(p['name'][4:]): p['matrix']['y'] for c, r, i in raw_tags(new, 4, len(new)) if c == 26
+                for p in [swf.read_place(i)]}
+        elif code == 26 and frame == wanted:
+            p = swf.read_place(body)
+            if p.get('name') == 'SlotHolder':
+                holder = p['char']
+            elif p.get('name', '').startswith('Slot_F2_'):
+                i = int(p['name'][8:])
+                hits[i] = p['matrix']['y'] + (P_HIT if i >= 3 else 0)
+        elif code == 1:
+            frame += 1
+    hits[coop_page.COOP] = hits[2] + P_HIT
+    entries = lists[holder]
+    assert {0, 1, 2, 3, coop_page.COOP} <= set(entries) & set(hits), 'pause menu not as expected'
+    number = lambda v: None if v is None else float(v)       # one screen has an entry without a click area, and the reverse
+    return {i: (number(entries.get(i)), number(hits.get(i))) for i in sorted(set(entries) | set(hits))}
+
+def patch_pause_script(body, rows):
     body = insert(body, b'AcceptOrSelect', coop_page.on_pause_choose(), before_switch)
     assert body.endswith(b'\x07\0')          # stop, end
-    return body[:-2] + coop_page.on_pause_load() + b'\x07\0'
+    return body[:-2] + coop_page.on_pause_load(rows) + b'\x07\0'
 
 def patch_slots(body, step=SLOT_STEP, char=SPRITE):
     """Puts CO-OP under LOAD GAME and moves everything below it down one place."""
@@ -324,7 +348,7 @@ def build(data):
                 out.extend(tag(c, b, long=True) for c, b in invite_defs(defs)); done.add('invite')
             raw = tag(39, patch_slots(body, P_STEP, P_ENTRY), long=True); pause += 1
         elif code == 12 and frame in coop_page.PAUSE_FRAMES and b'AcceptOrSelect\x00' in body:
-            raw = tag(12, patch_pause_script(body), long=True); pause += 1
+            raw = tag(12, patch_pause_script(body, pause_rows(tags, frame)), long=True); pause += 1
         elif code == 26 and frame in coop_page.PAUSE_FRAMES:
             p = swf.read_place(body)
             assert p['depth'] != P_DEPTH, 'depth already used'

@@ -136,12 +136,25 @@ void __cdecl RegisterCallbackFn(SteamCallback* cb, int id)
 
 int __cdecl RelationFn(void*, uint64_t) { return friends ? 3 : 0; }
 
+int __cdecl FriendCountFn(void*, int flags) { return flags == 4 ? 4 : 0; }
+uint64_t __cdecl FriendAtFn(void*, int i, int) { return 50 + i; }
+const char* __cdecl FriendNameFn(void*, uint64_t id) { static const char* const n[] = {"Zed", "amy", "Bob", "Cat"}; return n[id - 50]; }
+int __cdecl FriendStateFn(void*, uint64_t id) { static const int s[] = {1, 1, 0, 3}; return s[id - 50]; }
+bool __cdecl FriendGameFn(void*, uint64_t id, void* game) { uint64_t g = id == 50 ? 409710 : 0; memcpy(game, &g, 8); return g != 0; }
+int asked = 0;
+int __cdecl FaceFn(void*, uint64_t id) { return id == 50 ? 7 : 0; }
+bool __cdecl AskFn(void*, uint64_t, bool) { ++asked; return true; }
+bool __cdecl SizeFn(void*, int, uint32_t* w, uint32_t* h) { *w = *h = 64; return true; }
+bool __cdecl PixelsFn(void*, int image, uint8_t* px, int n) { memset(px, image, n); return n == 64 * 64 * 4; }
+std::vector<uint64_t> invitedTo;
+bool __cdecl InviteFn(void*, uint64_t lobby, uint64_t user) { invitedTo = {lobby, user}; return true; }
+
 SteamApi Fake()
 {
     return {Self, Self, Self, Self, SteamId, Persona, Create, SetData, Filter, Distance, List, ByIndex,
             JoinFn, LeaveFn, Count, Member, Owner, AcceptFn, CloseFn, SendFn, Available, ReadFn,
             RegisterResultFn, UnregisterResultFn, RegisterCallbackFn, RelationFn,
-            DialogFn, PresenceFn};
+            DialogFn, PresenceFn, Self, FriendCountFn, FriendAtFn, FriendNameFn, FriendStateFn, FriendGameFn, FaceFn, AskFn, SizeFn, PixelsFn, InviteFn};
 }
 
 struct Player {
@@ -212,6 +225,15 @@ int main()
     current = &g.user; g.link.Join(tag);
     Run(h, g, 60);
     Check(h.session.Connected() && g.session.Connected(), "right password connects both players");
+    std::vector<SteamFriend> list = h.link.Friends();
+    Check(list.size() == 4 && list[0].name == "Zed" && list[0].state == 4 && list[1].name == "amy" && list[2].state == 1 && list[3].state == 0,
+          "the friend list: in this game first, then online, away and offline");
+    int wide = 0, high = 0;
+    std::vector<uint32_t> px;
+    Check(h.link.Picture(50, wide, high, px) && wide == 64 && px[9] == 0x07070707 && !h.link.Picture(51, wide, high, px) && asked == 1,
+          "their pictures, asked for when Steam has none yet");
+    current = &h.user;
+    Check(h.link.InviteOne(51) && invitedTo == std::vector<uint64_t>{kLobby, 51} && !g.link.InviteOne(51), "one friend is invited straight to the lobby, by the host only");
     Check(h.session.FriendName() == "Guesty" && g.session.FriendName() == "Hosty", "names arrive");
     Check(h.session.HasFriendState() && h.session.FriendState().location[0] == 20.f &&
           g.session.HasFriendState() && g.session.FriendState().location[0] == 10.f, "positions arrive");
@@ -359,6 +381,10 @@ int main()
     h.session.SetNotice(HostNotice::Busy);
     Run(h, g, 60);
     Check(g.session.Notice() == HostNotice::Busy, "the friend hears what they are waiting for");
+    h.session.SetNotice(HostNotice::LoadingSave);
+    Run(h, g, 4);
+    Check(g.session.Notice() == HostNotice::LoadingSave, "and at once when the host loads a save");
+    h.session.SetNotice(HostNotice::Busy);
     g.session.SetInside(true);
     cut = true;
     Run(h, g, 260);

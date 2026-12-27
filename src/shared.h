@@ -35,7 +35,7 @@ bool DownedBack();                                         // once: this player 
 
 // What a friend carries in the host's game, kept for the next time; see bag.h.
 void BagFolder(const wchar_t* folder);
-void BagArrived();  // just loaded the host's world, with the host's things in it
+void BagArrived(bool fresh = false);  // fresh: a new game, so nothing from before comes back. Otherwise just loaded the host's world, with the host's things in it
 const char* BagPrepare(uint64_t now, bool inside, uint64_t host, const char* level);  // something to tell the player, or null
 void BagFrame();
 
@@ -43,6 +43,15 @@ void BagFrame();
 void LootArrived(const std::set<uint64_t>& emptied);  // the mod's thread, just inside
 void LootEmptied(std::set<uint64_t>& emptied);        // the mod's thread; adds to it
 void LootFrame();                                     // the game's thread
+
+// Diaries, plasmids lying about and hacked machines: what one player gets, both get.
+void FindsPrepare(bool together);
+void FindsFrame();
+void FindsTalk(const NoteSender& send);
+bool FindsHear(const std::vector<uint8_t>& note);
+bool FindsCall(uint32_t function, uint32_t self, uint32_t locals);  // game thread, as each script function starts; true: skip it
+
+uint32_t FindNumbered(const char* cls, const char* path, int suffix);  // the object of that class and name in this game, or 0; slow
 
 // The level's scripts: doors, quests, scenes, whatever a player sets off.
 void StoryPrepare(bool together, const float friendAt[3], int friendYaw);

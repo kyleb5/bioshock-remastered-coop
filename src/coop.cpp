@@ -4,6 +4,7 @@
 #include "locallink.h"
 #include "world.h"
 #include "ghost.h"
+#include "menu.h"
 #include "overlay.h"
 #include "friendtag.h"
 #include "script.h"
@@ -16,6 +17,8 @@
 #include <cwchar>
 #include <atomic>
 #include <mutex>
+#include <map>
+#include <set>
 #include <string>
 
 namespace {
@@ -32,7 +35,7 @@ Link& g_wire = g_local ? static_cast<Link&>(g_localLink) : g_link;
 Session g_session(g_wire);
 wchar_t g_ini[MAX_PATH];
 bool g_ready = false;
-bool g_testBody = false;
+bool g_testBody = false, g_testLobby = false;
 bool g_canJoin = false;               // the save guard is in place
 
 std::string Password()
@@ -86,6 +89,8 @@ bool g_tagOn = false;
 
 std::atomic<bool> g_inSight{false};
 
+std::atomic<float> g_kinAt[3], g_kinYaw;
+
 bool TagNow(FriendTag& out)
 {
     {
@@ -95,15 +100,25 @@ bool TagNow(FriendTag& out)
     }
     out.shotCount = GhostShots(out.shots, 32);
     out.seen = g_inSight;
-    return GhostHead(out.head) && CameraNow(out.camera);
+    if (out.elsewhere) return CameraNow(out.camera);
+    if (!CameraNow(out.camera)) return false;
+    if (!GhostHead(out.head)) {  // the body is not shown: too far, or both on one spot
+        for (int i = 0; i < 3; ++i) out.head[i] = g_kinAt[i];
+        out.head[2] += 60;
+        out.seen = false;
+        if (Metres(out.camera.at, out.head) < 3) return false;
+    }
+    out.metres = Metres(out.camera.at, out.head);
+    return true;
 }
 
-void SetTag(const PlayerState* s, const std::string& name)
+void SetTag(const PlayerState* s, const std::string& name, bool elsewhere = false)
 {
     std::lock_guard<std::mutex> hold(g_tagLock);
-    g_tagOn = s != nullptr;
-    if (!s) return;
+    g_tagOn = s != nullptr || elsewhere;
+    g_tag.elsewhere = elsewhere && !s;
     g_tag.name = name;
+    if (!s) return;
     g_tag.health = s->health;
     g_tag.eve = s->eve;
     g_tag.paused = s->paused != 0;
@@ -134,7 +149,6 @@ namespace {
 // A joining friend loads the host's save, so they would stand inside the host.
 // Walks them a step away, behind the host if there is room; walls stop it.
 std::atomic<bool> g_stepAside{false};
-std::atomic<float> g_kinAt[3], g_kinYaw;
 
 // Whether the friend can be seen from here, by the game's own check for a clear line.
 void LookForFriend()
@@ -218,6 +232,7 @@ void ShareFrame(float seconds)
         DownedFrame(seconds, g_inSight);
         StoryFrame();
         ThingsFrame();
+        FindsFrame();
         BagFrame();
         StepAside();
         LookForFriend();
@@ -238,6 +253,7 @@ void AfterFrame(void* engine)
         if (!CameraHook(reinterpret_cast<uint8_t*>(GetModuleHandleW(nullptr))))
             Log("camera: not where expected; no names above heads this run");
     }
+    MenuOnFrame();
     WorldOnFrame(engine, !GhostShown() && LevelRuns());  // a save made on the "press a key" screen would cover it
     static LONGLONG before = 0, rate = 0;
     LARGE_INTEGER t;
@@ -254,6 +270,12 @@ bool SameMap(const char* a, const char* b)
     return dot && strncmp(a, b, dot - a + 1) == 0;
 }
 
+bool g_bringing = false;     // host: a save was loaded, and the friend is not in it yet
+uint64_t g_sentAt = 0;       // host: the friend was sent this level, and has not been seen leaving their old one yet
+bool g_sameStart = false;    // both start the same new game, each by themselves
+bool g_keyPressed = false;   // this player pressed a key on the loading screen; the friend is told
+bool g_startsAlong = false;  // host: the friend is starting the same new game right now
+
 // Host: gives a friend this world when they join, and again if a level change
 // leaves them behind.
 void ShareWorld(uint64_t now, bool inLevel, const PlayerState& local)
@@ -261,20 +283,31 @@ void ShareWorld(uint64_t now, bool inLevel, const PlayerState& local)
     static uint64_t sharedWith = 0, sharedAt = 0, connectedAt = 0, mapSince = 0;
     static char map[96];
     static bool saving = false, sending = false, had = false;
+    bool& bringing = g_bringing;
+    static bool again = false;     // the copy on its way is from before that
     static int misses = 0;
-    if (!inLevel) g_session.SetNotice(HostNotice::NotInLevel);
+    if (WorldHostLoaded() && (sharedWith || saving || sending)) {
+        Log("world: you loaded a save; bringing %s along", g_session.FriendName().c_str());
+        sharedWith = sharedAt = 0;
+        again = saving || sending;
+        bringing = g_session.Connected();
+        mapSince = now;
+        misses = 0;
+    }
+    if (g_startsAlong) {  // nothing to send: both start from the same beginning
+        g_startsAlong = false;
+        sharedWith = g_session.Peer();
+        sharedAt = mapSince = now;
+    }
+    if (!g_session.Connected() || misses >= 3) bringing = false;
+    if (bringing) g_session.SetNotice(HostNotice::LoadingSave);
+    else if (!inLevel) g_session.SetNotice(HostNotice::NotInLevel);
     else if (misses >= 3 || !g_canJoin) g_session.SetNotice(HostNotice::CannotSave);
     else g_session.SetNotice(saving ? HostNotice::Saving : SaveAllowed() ? HostNotice::None : HostNotice::Busy);
     if (!inLevel) map[0] = 0;
     else if (!SameMap(local.path, map)) strcpy_s(map, local.path), mapSince = now;
-    if (WorldHostLoaded() && sharedWith) {
-        Log("world: you loaded a save; bringing %s along", g_session.FriendName().c_str());
-        sharedWith = sharedAt = 0;
-        mapSince = now;
-        misses = 0;
-    }
     if (!g_session.Connected()) {
-        had = saving = sending = false;
+        had = saving = sending = again = false;
         return;
     }
     if (!had) {
@@ -289,6 +322,11 @@ void ShareWorld(uint64_t now, bool inLevel, const PlayerState& local)
         if (step == WorldStep::Waiting) return;
         saving = false;
         sharedAt = now;
+        if (again) {
+            again = false;
+            sharedAt = 0;
+            return;
+        }
         if (step == WorldStep::Done) {
             Log("world: sending %u KB to %s", static_cast<unsigned>(bytes.size() / 1024), g_session.FriendName().c_str());
             sending = g_session.SendWorld(std::move(bytes));
@@ -302,21 +340,28 @@ void ShareWorld(uint64_t now, bool inLevel, const PlayerState& local)
     if (sending) {
         if (g_session.WorldArrived()) {
             Log("world: %s has it", g_session.FriendName().c_str());
-            sharedWith = g_session.Peer();
             sending = false;
-            sharedAt = now;
+            sharedWith = again ? 0 : g_session.Peer();
+            sharedAt = again ? 0 : now;
+            if (!again) bringing = false, g_sentAt = now;
+            again = false;
         } else if (g_session.WorldPercent() < 0) {
-            sending = false;
+            sending = again = false;
         }
         return;
     }
     if (!inLevel || now - mapSince < 4000 || now - connectedAt < 1500) return;
     if (sharedAt && now - sharedAt < 10000 && sharedWith != g_session.Peer()) return;  // it just failed
-    bool here = g_session.HasFriendState() && now - g_session.FriendSeenAt() < 3000 &&
-                SameMap(g_session.FriendState().path, local.path);
+    const bool seen = g_session.HasFriendState() && now - g_session.FriendSeenAt() < 3000;
+    const bool here = seen && SameMap(g_session.FriendState().path, local.path);
     if (sharedWith == g_session.Peer()) {
-        // They normally follow by themselves; loading a level takes a while.
-        if (here || now - mapSince < 45000 || now - sharedAt < 90000) return;
+        // Somebody who is loading sends nothing. A bulkhead only takes along the one who
+        // used it, so a friend still walking about in the old level is fetched at once.
+        static uint64_t behindAt = 0;
+        if (here || !seen) behindAt = 0;
+        else if (!behindAt) behindAt = now;
+        const bool behind = behindAt && now - behindAt > 2000 && now - sharedAt > 15000;
+        if (here || (!behind && (now - mapSince < 45000 || now - sharedAt < 90000))) return;
         static uint64_t said = 0;
         if (now - said > 20000) said = now, Log("world: %s is not in this level; bringing them here", g_session.FriendName().c_str());
     }
@@ -335,16 +380,208 @@ void ShareWorld(uint64_t now, bool inLevel, const PlayerState& local)
     saving = true;
 }
 
+// Both start a level at the same moment: whoever is there first stands still until the
+// other is in as well, past the loading screen. Or one of them plays a scene, or a
+// ride, that the other only gets to see later.
+void StartTogether(uint64_t now, uint32_t player, const PlayerState& me, const PlayerState* friendHere)
+{
+    static uint32_t of = 0;
+    static uint64_t since = 0, saidAt = 0;
+    static bool waiting = false, with = false, keyDone = false;
+    static uint64_t keySince = 0;
+    const bool was = with;
+    with = g_session.Connected() && (g_wire.IsHost() || WorldIsHosts());  // also straight from the lobby
+    if (player && player != of) {
+        of = player;
+        since = now;
+        saidAt = 0;
+        waiting = with && (was || g_sameStart);
+        keyDone = g_keyPressed = false;
+        keySince = 0;
+    }
+    if (!with) g_sameStart = false;
+    // The "press a key" screen: the first press counts for both, once both are there.
+    // Not with a friend who still has to be sent this level: it has to run first.
+    if ((me.paused != kKeyScreen && me.paused != kKeyPressed) || keyDone || !waiting || !(friendHere || g_sameStart)) {
+        OverlayHoldKeys(false);
+    } else {
+        if (!keySince) keySince = now;
+        OverlayHoldKeys(true);
+        const bool pressed = g_keyPressed = OverlayKeyTried();
+        const bool there = friendHere && friendHere->paused != kLoading;
+        if ((there && (pressed || friendHere->paused != kKeyScreen)) || (pressed && now - keySince > 60000)) {
+            keyDone = g_keyPressed = true;
+            OverlayHoldKeys(false);
+            OverlayPressKey();
+            if (saidAt) saidAt = 0, OverlayNotice("");
+            Log("start: past the loading screen %s, after %.1f s", there ? "together" : "alone", (now - keySince) / 1000.0);
+        } else if (pressed && now - saidAt > 5000) {
+            saidAt = now, OverlayNotice(("Waiting for " + g_session.FriendName() + "...").c_str());
+        }
+    }
+    if (!waiting || !player) return;
+    // Not before the level's first moments have passed: a copy of it cannot be made
+    // until then, and the friend may need one.
+    // Nor during the opening film, which both see at the same time by now.
+    if ((!LevelRuns() && !PauseHeld()) || me.paused == kInMenu) {
+        since = now;
+        PauseHold(false);
+        return;
+    }
+    // They may still be walking about in their old copy of this very level.
+    if (g_sentAt && (now - g_session.FriendSeenAt() > 700 || (friendHere && friendHere->paused == kLoading) || now - g_sentAt > 30000)) g_sentAt = 0;
+    const bool here = friendHere && !g_bringing && !g_sentAt && now - g_session.FriendSeenAt() < 700;
+    const uint64_t most = here && !g_sameStart ? 20000 : 120000;  // here, but in a menu or still on the loading screen; or in the opening film
+    // Nothing new from them for this long: stuck, so the host is not kept any longer.
+    static uint64_t stepAt = 0;
+    static int step = -1;
+    const int stepNow = (friendHere ? 1 + friendHere->paused : 0) * 4 + (g_bringing ? 2 : 0) + (g_sentAt ? 1 : 0);
+    if (stepNow != step || stepAt < since) step = stepNow, stepAt = now;
+    // Just before the "press a key" screen comes up, a level counts as running.
+    static uint64_t playsSince = 0;
+    if (!here || friendHere->paused) playsSince = 0;
+    else if (!playsSince) playsSince = now;
+    const bool plays = playsSince && now - playsSince > 900;
+    const bool over = !with || plays || now - since > most || now - stepAt > 45000;
+    if (!over && now - since > 1500 && now - saidAt > 5000) saidAt = now, OverlayNotice(("Waiting for " + g_session.FriendName() + "...").c_str());
+    if (over) {
+        waiting = g_sameStart = false;
+        playsSince = 0;
+        Log("start: %s, after %.1f s", plays ? "both are in the level" : "not waiting any longer", (now - since) / 1000.0);
+        if (saidAt) OverlayNotice("");
+    }
+    PauseHold(!over);
+}
+
+// ---- the lobby, and the friend list ----
+
+bool g_lobbyOpen = false, g_saved = false, g_lobbySaved = false, g_friendsOpen = false;
+std::set<uint64_t> g_invited;
+bool g_goFresh = false;      // friend: started it
+
+// 'N' and a difficulty: the host starts a new game. 'N' and 255: the friend does, too.
+// A friend who cannot (they are not on the start screen) gets a copy of it later instead.
+bool LobbyHear(const std::vector<uint8_t>& note, JoinFlow::Phase phase)
+{
+    if (note.empty() || note[0] != 'N') return false;
+    if (note.size() != 2) return true;
+    if (g_wire.IsHost()) {
+        g_startsAlong = g_sameStart = note[1] == 255;
+        Log("lobby: %s starts the new game together with you", g_session.FriendName().c_str());
+    } else if (note[1] < 4 && phase == JoinFlow::Waiting && WorldMenuReady() && WorldAskFresh()) {
+        Log("lobby: the host starts a new game, difficulty %d; so do you", note[1]);
+        MenuFresh(note[1]);
+        g_session.SendNote({'N', 255}, true);
+        g_goFresh = g_sameStart = true;
+    } else {
+        Log("lobby: the host starts a new game; a copy of it will follow (%s, start screen %s)", JoinFlow::Name(phase), WorldMenuReady() ? "up" : "not up");
+    }
+    return true;
+}
+
+// Each picture is fetched once. Steam may need a moment to have it.
+void ShowPicture(uint64_t user)
+{
+    static std::map<uint64_t, int> tries;  // -1: done
+    static std::map<uint64_t, uint64_t> next;
+    int& n = tries[user];
+    uint64_t now = GetTickCount64();
+    if (!user || g_local || n < 0 || n > 10 || now < next[user]) return;
+    int w = 0, h = 0;
+    std::vector<uint32_t> px;
+    if (g_link.Picture(user, w, h, px)) OverlaySetPicture(user, w, h, std::move(px)), n = -1;
+    else ++n, next[user] = now + 1500;
+}
+
+void ShowLobby(uint64_t now, bool waiting)  // waiting: this player is the friend, in the host's lobby
+{
+    const bool host = g_wire.IsHost();
+    if (host) {
+        int level = MenuNewGame();
+        if (level >= 0 && g_session.Connected() && !g_session.FriendInside()) {
+            Log("lobby: new game, difficulty %d; telling %s", level, g_session.FriendName().c_str());
+            g_session.SendNote({'N', static_cast<uint8_t>(level)}, true);
+        }
+    } else {
+        g_lobbyOpen = false;
+        MenuNewGame();
+    }
+    LobbyScreen s;
+    s.show = host ? g_lobbyOpen : waiting;
+    if (s.show) {
+        s.host = host;
+        s.saved = g_lobbySaved;
+        s.me = g_wire.SelfName(), s.meId = g_wire.SelfId();
+        s.friendIn = g_session.Connected();
+        s.friendName = g_session.FriendName(), s.friendId = g_session.Peer();
+        ShowPicture(s.meId);
+        if (s.friendIn) ShowPicture(s.friendId);
+        if (!host) {
+            s.line = "Waiting for " + s.friendName + " to start the game...";
+        } else {
+            s.password = Password();
+            if (s.friendIn) s.line = "Choose how to start. You go in together.";
+            else if (g_wire.Where() == Link::Way::InLobby || g_local) s.line = "Invite a friend, or tell them the password.";
+            else if (g_wire.Active()) s.line = "Opening the lobby...";
+            else s.line = std::string(Explain(g_wire.fail == Fail::None ? Fail::Steam : g_wire.fail).title) + ". Leave the lobby and try again.";
+        }
+    }
+    OverlaySetLobby(s);
+
+    if (g_friendsOpen && (g_session.Connected() || !host)) g_friendsOpen = false;
+    static std::vector<SteamFriend> all;
+    static uint64_t nextLook = 0;
+    static bool was = false;
+    if (g_friendsOpen && (!was || now >= nextLook)) {
+        nextLook = now + 2000;
+        all = g_link.Friends();
+#ifdef BSCOOP_VIEWTEST
+        if (g_local) for (int i = 0; i < 12; ++i) all.push_back({900ull + i, "Test Friend " + std::to_string(i + 1), 4 - i / 3});
+#endif
+    }
+    FriendsScreen f;
+    f.show = g_friendsOpen;
+    if (g_friendsOpen) {
+        for (const SteamFriend& one : all) f.rows.push_back({one.id, one.name, one.state, g_invited.count(one.id) != 0});
+        if (!g_wire.Active()) f.note = "Steam is not available. Check that it is running and online.";
+        int asked = 0;
+        for (const SteamFriend& one : all) if (asked++ < 400) ShowPicture(one.id);
+    }
+    if (g_friendsOpen || was) OverlaySetFriends(f);
+    was = g_friendsOpen;
+}
+
 // Friend: everything from pressing JOIN to standing in the host's level.
 JoinFlow g_join;
 
+std::atomic<uint64_t> g_following{0};  // since when: the host is loading a save, and this player goes along
 std::atomic<bool> g_dropWorld{false};   // cancelled: forget what was downloaded
+
+// The friend is in, and the host has not started yet.
+bool InLobbyNow(bool inLevel)
+{
+    return !g_wire.IsHost() && g_join.phase == JoinFlow::Waiting && g_join.notice == HostNotice::NotInLevel && !inLevel && OverlayStyled();
+}
 
 void ShowJoin(bool inLevel = false)
 {
     JoinScreen screen;
     bool failed = g_join.phase == JoinFlow::Failed;
-    screen.show = g_join.Busy() || failed;
+    screen.show = (g_join.Busy() && !InLobbyNow(inLevel)) || failed;
+    if (g_following && g_join.phase == JoinFlow::Joined) {
+        int percent = g_session.WorldPercent();
+        bool reading = WorldLoading() == LoadStep::Asked || WorldLoading() == LoadStep::Reading;
+        screen.show = true;
+        screen.blocking = !reading;
+        screen.title = "Loading a save";
+        screen.line = reading ? "Joining " + g_join.host + "..."
+                    : percent >= 0 ? "Getting the save from " + g_join.host + "...  " + std::to_string(percent) + "%"
+                                   : g_join.host + " is loading a save. You are going along.";
+        screen.percent = percent;
+        screen.button = "LEAVE";
+        OverlaySetJoin(screen);
+        return;
+    }
     screen.error = failed;
     // The intro and the game's own loading screen want the keys themselves.
     screen.blocking = failed || (g_join.phase != JoinFlow::Loading && (WorldMenuReady() || inLevel));
@@ -362,6 +599,7 @@ void EnterWorld(uint64_t now, bool inLevel)
     static bool waiting = false, loading = false, wasOn = false;
     static uint64_t loadingSince = 0;
     static std::vector<uint8_t> bytes;
+    static bool fresh = false;  // it is a new game, started together
 
     if (g_dropWorld.exchange(false) || g_join.attempt != g_wire.attempt) {
         waiting = loading = false;
@@ -372,10 +610,16 @@ void EnterWorld(uint64_t now, bool inLevel)
     if (g_session.TakeWorld(bytes)) {
         waiting = true;
         Log("world: got %u KB from the host", static_cast<unsigned>(bytes.size() / 1024));
-        if (g_join.phase == JoinFlow::Joined) OverlayNotice("Catching up with your friend...");
+        if (g_join.phase == JoinFlow::Joined && !g_following) OverlayNotice("Catching up with your friend...");
+    }
+    if (g_goFresh) {
+        g_goFresh = waiting = false;
+        loading = fresh = true;
+        loadingSince = now;
+        before = 0;
     }
     if (waiting && fail == Fail::None && (inLevel || WorldMenuReady())) {
-        waiting = false;
+        waiting = fresh = false;
         before = inLevel ? PlayerObject() : 0;
         if (!g_canJoin) fail = Fail::GameBuild;
         else if (!WorldBackUp()) fail = Fail::Backup;
@@ -389,8 +633,27 @@ void EnterWorld(uint64_t now, bool inLevel)
         if (step == LoadStep::Failed) fail = Fail::Load;
         arrived = step == LoadStep::Read && inLevel && WorldIsHosts() && PlayerObject() != before &&
                   now - loadingSince > 2000;
-        if (arrived) BagArrived();
-        if (arrived && g_join.phase == JoinFlow::Joined) loading = false;  // brought along later, not joining
+        if (arrived) BagArrived(fresh);
+        if (arrived && g_join.phase == JoinFlow::Joined) {  // brought along later, not joining
+            loading = false;
+            if (g_following) Log("world: with the host in their save, after %.1f s", (now - g_following) / 1000.0);
+            g_following = 0;
+        }
+    }
+    bool with = g_join.phase == JoinFlow::Joined && g_session.Connected();
+    WorldVisiting(with && WorldIsHosts());
+    MenuSetGuest(with && WorldIsHosts());
+    if (with && !g_following && !arrived && g_session.Notice() == HostNotice::LoadingSave) {
+        g_following = now;
+        Log("world: the host is loading a save; going along");
+    } else if (g_following) {
+        bool idle = !waiting && !loading && g_session.WorldPercent() < 0 && g_session.Notice() != HostNotice::LoadingSave;
+        if (!with || fail != Fail::None || (idle && now - g_following > 5000) || now - g_following > 240000) {
+            Log("world: no longer going along with the host's save");
+            if (with) OverlayNotice("The host's save did not reach you. Leave and join again.");
+            g_following = 0;
+            loading = false;
+        }
     }
 
     JoinInput in;
@@ -492,6 +755,7 @@ void CoopInit()
         g_session.Start("local");
         wchar_t start[128] = {};
         GetEnvironmentVariableW(L"BSCOOP_LOAD", start, 128);
+        g_testLobby = wcscmp(start, L"lobby") == 0;  // stays at the menu
         WorldTestMode(start);
         return;
     }
@@ -505,7 +769,45 @@ void CoopInit()
 
 void CoopCommand(const char* what)
 {
+    auto is = [&](const char* word) { return strcmp(what, word) == 0; };
+    if (is("saved")) {
+        g_saved = true;
+        return;
+    }
+    if (is("newgame") || is("continue") || is("loadgame")) {
+        Log("lobby: %s", what);
+        g_lobbyOpen = false;
+        MenuGo(is("newgame") ? "new" : is("continue") ? "continue" : "load");
+        return;
+    }
+    if (is("closefriends")) {
+        g_friendsOpen = false;
+        return;
+    }
+    if (strncmp(what, "invite:", 7) == 0) {
+        uint64_t user = _strtoui64(what + 7, nullptr, 10);
+        if (g_invited.count(user)) return;  // once is enough
+        if (g_local || g_link.InviteOne(user)) g_invited.insert(user), OverlayNotice("Invite sent.");
+        else OverlayNotice("Steam did not send the invite. Try again in a moment.");
+        return;
+    }
+    if (is("leavelobby")) {
+        g_lobbyOpen = g_friendsOpen = false;
+        g_invited.clear();
+        if (g_wire.IsHost()) {
+            Log("lobby: closed");
+            if (!g_local) g_session.Stop();
+            return;
+        }
+        what = "cancel";
+    }
     if (strcmp(what, "cancel") == 0 || strcmp(what, "dismiss") == 0) {
+        if (g_following.exchange(0)) {
+            Log("co-op: left while the host was loading a save");
+            g_dropWorld = true;
+            g_session.Stop();
+            OverlayNotice("You left your friend's game.");
+        }
         if (g_join.Busy()) {
             Log("join: cancelled while %s", JoinFlow::Name(g_join.phase));
             g_dropWorld = true;
@@ -521,16 +823,36 @@ void CoopCommand(const char* what)
         }
         return;
     }
-    if (g_local) {
-        if (strcmp(what, "invite") == 0) OverlayNotice("This is a test copy without Steam. Start BioShock from Steam to invite.");
+    // From the start screen, hosting opens the lobby.
+    const bool lobby = strcmp(what, "host") == 0 && MenuStartScreen();
+    if (lobby) {
+        g_lobbySaved = g_saved;
+        g_saved = false;
+        g_invited.clear();
+        g_lobbyOpen = OverlayStyled();
+        if (!g_lobbyOpen) MenuGo(g_lobbySaved ? "continue" : "new");  // it could not be shown
+        if (!g_local && g_link.Active() && g_link.IsHost()) return;    // back in the one that is open
+    }
+    if (strcmp(what, "invite") == 0 && !g_local && g_link.Active() && !g_link.IsHost()) {
+        OverlayNotice("Only the host can invite.");
         return;
     }
+    if (strcmp(what, "invite") == 0 && g_session.Connected()) {
+        OverlayNotice("Your friend is already here. The game is for two.");
+        return;
+    }
+    if (strcmp(what, "invite") == 0 && OverlayStyled()) {
+        if (!g_local && !g_link.Active()) CoopCommand("host");  // inviting starts the session
+        g_friendsOpen = true;
+        return;
+    }
+    if (g_local) return;
     if (strcmp(what, "leave") == 0) {
         g_session.Stop();
         Log("co-op: left");
         return;
     }
-    if (strcmp(what, "invite") == 0) {
+    if (strcmp(what, "invite") == 0 || strcmp(what, "steam") == 0) {  // Steam's own popup
         if (!g_link.Active()) CoopCommand("host");  // inviting starts the session
         g_link.Invite();
         // Steam's popup is part of its in-game overlay, which is only there when
@@ -564,12 +886,13 @@ void CoopTick()
     if (!g_ready) return;
     if (g_local && g_wire.IsHost()) {
         static bool asked = false;
-        if (!asked && WorldMenuReady()) asked = true, WorldTestLoad();
+        if (!asked && WorldMenuReady() && !g_testLobby) asked = true, WorldTestLoad();
     }
     static PlayerState local;
     static ULONGLONG lastReport = 0;
     bool solo = g_testBody && !g_session.Connected() && g_wire.Active() && g_wire.IsHost() && !g_local;
     bool inLevel = (g_session.Connected() || solo) && ReadPlayer(local);
+    if (g_keyPressed && local.paused == kKeyScreen) local.paused = kKeyPressed;
     local.life = DownedLife();
     // Hands put away while down still hold the weapon, for the friend to see.
     static uint8_t carried = kNoWeapon;
@@ -589,6 +912,7 @@ void CoopTick()
 
     if (g_wire.IsHost()) ShareWorld(now, inLevel, local);
     else EnterWorld(now, inLevel);
+    ShowLobby(now, InLobbyNow(inLevel));
     if (const char* news = WorldNews()) OverlayNotice(news);
     bool visiting = inLevel && !g_wire.IsHost() && g_join.phase == JoinFlow::Joined && WorldIsHosts();
     if (const char* news = BagPrepare(now, visiting, g_session.Peer(), local.path)) OverlayNotice(news);
@@ -675,11 +999,26 @@ void CoopTick()
         } else if (g_join.phase == JoinFlow::Joined && g_stepAside) {
             for (auto& v : g_kinAt) v = 1e9f;
         }
-        PauseShare(shared, shared && at->paused);
+        if (!solo) StartTogether(now, PlayerObject(), local, at);
+        const bool held = RideOn() && !LifeDown(local.life);
+        // A ride goes on in each game by itself, so one player pausing holds it for both.
+        bool ride = false;
+        if (shared && (held || SceneOn())) {
+            float far2 = 0;
+            for (int i = 0; i < 3; ++i) far2 += (at->location[i] - local.location[i]) * (at->location[i] - local.location[i]);
+            ride = far2 < 3000.0f * 3000.0f;
+        }
+        static bool rode = false, waited = false;
+        if (ride != rode) rode = ride, Log("scene: %s", ride ? "together; one pausing holds both" : "over");
+        const bool waiting = ride && at->paused && !local.paused;
+        if (waiting && !waited) OverlayNotice((g_session.FriendName() + " paused. This goes on when they are back.").c_str());
+        waited = waiting;
+        PauseShare(shared, shared && at->paused, ride);
         FoesPrepare(shared, g_wire.IsHost(), shared ? at->location : nullptr);
         DownedPrepare(shared, shared ? at->location : nullptr, shared ? at->rotation : nullptr, shared ? at->life : 0,
                       shared && at->paused && local.paused);
         ThingsPrepare(shared, g_wire.IsHost());
+        FindsPrepare(shared);
         StoryPrepare(shared, shared ? at->location : nullptr, shared ? at->rotation[1] : 0);
         static int said = -1;
         int state = !shared ? 0 : !local.paused ? 1 : at->paused ? 3 : 2;
@@ -688,15 +1027,17 @@ void CoopTick()
                                                   "both paused, the world stops"};
             Log("pause: %s", kStates[said = state]);
         }
-        const bool scene = SceneOn();  // the friend would walk into the picture
-        SetTag(scene || local.paused || local.life == kLifeWatching || (at && at->life == kLifeWatching) ? nullptr : at, solo ? "TEST FRIEND" : g_session.FriendName());  // not over a menu
+        const bool scene = SceneOn() || held;  // the friend would walk into the picture
+        SetTag(scene || local.paused || local.life == kLifeWatching || (at && at->life == kLifeWatching) ? nullptr : at, solo ? "TEST FRIEND" : g_session.FriendName(),
+               !solo && !at && inLevel && !scene && !local.paused && together && g_session.HasFriendState() && now - g_session.FriendSeenAt() < 5000 &&
+               !SameMap(local.path, g_session.FriendState().path));  // not over a menu
         // Walking right through each other, or both on the floor and one across the
         // other: the friend's body would fill the view, seen from inside.
         static bool inside = false;
         if (at) {
             float dx = at->location[0] - local.location[0], dy = at->location[1] - local.location[1], dz = at->location[2] - local.location[2];
             bool floor = LifeDown(local.life) && LifeDown(at->life);
-            float reach = floor ? (inside ? 160.0f : 140.0f) : inside ? 32.0f : 28.0f;
+            float reach = floor ? (inside ? 160.0f : 140.0f) : (at->suit ? 24.0f : 0.0f) + (inside ? 32.0f : 28.0f);  // the suit is wider
             inside = dx * dx + dy * dy < reach * reach && fabsf(dz) < 90;
         }
         // Scenes end with both on the very same spot.
@@ -740,12 +1081,13 @@ void CoopTick()
     }
 
     std::vector<uint8_t> note;
-    while (g_session.TakeNote(note)) FoesHear(now, note) || StoryHear(now, note) || ThingsHear(note);
+    while (g_session.TakeNote(note)) LobbyHear(note, g_join.phase) || FoesHear(now, note) || StoryHear(now, note) || ThingsHear(note) || FindsHear(note);
     if (g_session.Connected()) {
         static const NoteSender send = [](const std::vector<uint8_t>& m, bool reliable) { return g_session.SendNote(m, reliable); };
         FoesTalk(now, send);
         StoryTalk(send);
         ThingsTalk(send);
+        FindsTalk(send);
     }
 
     if (g_session.HasFriendState() && now - lastReport >= 1000) {

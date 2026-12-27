@@ -40,6 +40,7 @@ int main()
 {
     Side h(true, 0), g(false, 5000);
     h.foes = {Make(1, 1000, 100), Make(2, 4500, 100), Make(3, 2400, 300, true, true), Make(4, 100, 50, false)};
+    h.foes[3].acting = true;
     g.foes = h.foes;
     uint64_t now = 1000;
     bool lossy = false, cut = false;
@@ -126,8 +127,11 @@ int main()
     Check(h2.foes[1].health == 45 && h2.foes[1].at[0] == 90, "nonsense from the line is ignored");
     {   // calm ones: a scene is left alone, a stray is brought back
         Side a(true, 0), b(false, 5000);
-        a.foes = {Make(9, 100, 100, false), Make(10, 200, 100, false)};
-        b.foes = {Make(9, 250, 100, false), Make(10, 900, 100, false)};
+        a.foes = {Make(9, 100, 100, false), Make(10, 200, 100, false), Make(11, 100, 100, false), Make(12, 100, 100, false)};
+        b.foes = {Make(9, 250, 100, false), Make(10, 900, 100, false), Make(11, 250, 100, false), Make(12, 100, 100, false)};
+        for (Side* s : {&a, &b}) for (int n : {0, 1, 3}) s->foes[n].acting = true;
+        a.foes[3].health = 0;  // dies in the scene there
+        b.book.Step(b.foes[3], b.me, a.me, 1, 0);
         uint64_t t = 1000;
         float early = 0;
         for (int i = 0; i < 60 * 8; ++i, t += 16) {
@@ -138,6 +142,35 @@ int main()
         Check(b.foes[0].at[0] == 250, "a calm one close by is left to its scene");
         Check(early == 900, "one that is apart is given time");
         Check(b.foes[1].at[0] < 300, "one that stays apart is brought back");
+        Check(b.foes[2].at[0] < 140, "a calm one in no scene is kept in the same place");
+        Check(b.foes[3].health > 0, "one who dies in a scene is left to die in this game's scene");
+        for (int i = 0; i < 60 * 16; ++i, t += 16) {
+            a.Frame(b.me, t), b.Frame(a.me, t);
+            for (auto& r : a.book.Reports(a.foes)) b.book.Take(r, t);
+        }
+        Check(b.foes[3].health == 0, "but not for ever");
+    }
+    {   // the same enemy under another number, and one that is not here at all
+        const uint64_t thug = 0x1234567890ABCDEFull, other = 0xFEDCBA0987654321ull;
+        Check(SameKindOfFoe(thug + 7 * kFoeStep, thug + 19 * kFoeStep) && SameKindOfFoe(thug, thug + 300 * kFoeStep), "numbers apart, the same kind");
+        Check(!SameKindOfFoe(thug + 7 * kFoeStep, other + 7 * kFoeStep), "another kind");
+        Side a(true, 0), b(false, 100);
+        a.foes = {Make(1, 100, 100, false), Make(thug + 7 * kFoeStep, 500, 100, false)};
+        b.foes = {Make(1, 100, 100, false), Make(thug + 9 * kFoeStep, 800, 100, false)};
+        uint64_t t = 1000;
+        for (int i = 0; i < 200; ++i, t += 16) {
+            a.Frame(b.me, t), b.Frame(a.me, t);
+            for (auto& r : a.book.Reports(a.foes)) b.book.Take(r, t);
+        }
+        auto gone = b.book.Missing(t, 700);
+        Check(gone.size() == 1 && gone[0].id == thug + 7 * kFoeStep && b.book.OnlyHere(b.foes[1], t, 700) && !b.book.OnlyHere(b.foes[0], t, 700),
+              "both sides of a wrong pair are found");
+        b.book.Forget(b.foes[1].id), b.foes[1].id = gone[0].id;
+        for (int i = 0; i < 400; ++i, t += 16) {
+            a.Frame(b.me, t), b.Frame(a.me, t);
+            for (auto& r : a.book.Reports(a.foes)) b.book.Take(r, t);
+        }
+        Check(b.book.Missing(t, 700).empty() && b.foes[1].at[0] < 540, "and once matched it stands where it should");
     }
     {   // a friend's shock on an enemy the host's game places
         Side a(true, 0), b(false, 5000);

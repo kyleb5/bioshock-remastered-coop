@@ -6,7 +6,7 @@ class Clip(dict):
     frame = 1
 
 def run(code, root, sent):
-    stack, p = [], 0
+    stack, p, place = [], 0, ''
     while p < len(code):
         op = code[p]; p += 1
         data = b''
@@ -18,6 +18,7 @@ def run(code, root, sent):
             while o < len(data):
                 t = data[o]; o += 1
                 if t == 0: e = data.index(0, o); stack.append(data[o:e].decode()); o = e + 1
+                elif t == 1: stack.append(struct.unpack_from('<f', data, o)[0]); o += 4
                 elif t == 3: stack.append(None)
                 elif t == 5: stack.append(bool(data[o])); o += 1
                 elif t == 7: stack.append(struct.unpack_from('<i', data, o)[0]); o += 4
@@ -29,10 +30,14 @@ def run(code, root, sent):
         elif op == 0x9D:
             if stack.pop(): p += struct.unpack('<h', data)[0]
         elif op == 0x17: stack.pop()
+        elif op == 0x8B: place = data[:-1].decode()
         elif op == 0x4C: stack.append(stack[-1])
         elif op == 0x47: b = stack.pop(); a = stack.pop(); stack.append(str(a) + str(b))
         elif op == 0x52:
             name = stack.pop(); obj = stack.pop(); n = stack.pop(); args = [stack.pop() for _ in range(n)]
+            if name.startswith('Switch') or name == 'SetLastScreen' or name == 'gotoAndPlay':
+                assert place == '_root', 'called from the wrong place'
+                assert (obj is root and not args) or (obj is delayer and args == [2]); sent.append(('called', name)); stack.append(None); continue
             assert name == 'gotoAndStop'
             if obj.frame != args[0]: redraw(obj)
             obj.frame = args[0]; stack.append(None)
@@ -40,7 +45,7 @@ def run(code, root, sent):
         elif op == 0x9A: target = stack.pop(); url = stack.pop(); sent.append((url, target))
         elif op == 0x83: a, b = data.split(b'\0')[:2]; sent.append((a.decode(), b.decode()))
         else: raise AssertionError('opcode %x' % op)
-    assert not stack, stack
+    assert not stack and not place, (stack, place)
     return 'carried on'
 
 holder = Clip()
@@ -52,7 +57,8 @@ for i, (var, normal) in cp.NORMAL.items():
     c.normal = normal
     c['bsa'] = {'text': normal}; redraw(c)
 holder['Slot0']['_visible'] = False                           # no save game
-root, sent, bad = Clip(SlotHolder=holder, _currentframe=29, StartScreenPlus=29, TopSelectionActive=False), [], 0
+delayer = Clip()
+root, sent, bad = Clip(CommandDelayer=delayer, SlotHolder=holder, _currentframe=29, StartScreenPlus=29, TopSelectionActive=False), [], 0
 def check(ok, what):
     global bad
     print('PASS ' if ok else 'FAIL ', what); bad += not ok
@@ -96,18 +102,31 @@ root['selectorPos'] = 0
 check(shown() == ['PASSWORD', 'START HOSTING', 'BACK'], 'hosting page %s' % shown())
 check(walk(True, 3) == [0, 1, 2, 0], 'arrows on the hosting page')
 check(walk(False, 3) == [0, 2, 1, 0], 'arrows up on the hosting page')
-for blank in cp.NO_PASSWORD:
-    root['bsPw'] = blank
-    check(choose(1) == 'returned' and not sent and root['bsPage'] == cp.HOSTING, 'no hosting without a password (%s)' % blank)
+root['bsPw'] = 'ENTER PASSWORD'
+check(choose(1) == 'returned' and [t for u, t in sent] == ['do host'], 'hosting works without typing a password')
 root['bsPw'] = 'PASSWORD - abc'
-for has_save, lands in ((False, 1), (True, 0)):
+for has_save in (False, True):
     root['bsV0'] = has_save
-    check(choose(1) == 'carried on' and sent == [('FSCommand:BsCoop', 'do host')] and root['bsPage'] == 0
-          and root['selectorPos'] == lands, 'Start Hosting hosts and runs the game\'s %s' % ('Continue' if has_save else 'New Game'))
-    check(labels() == before, 'menu words restored on the way out')
-    holder['Slot0']['_visible'] = False
-    choose(cp.COOP); choose(0)
-    root['bsPw'] = 'PASSWORD - abc'
+    check(choose(1) == 'returned' and [t for u, t in sent] == ['do saved', 'do host'][not has_save:] and root['bsPage'] == cp.HOSTING,
+          'Start Hosting opens the lobby%s' % (', with a game to continue' if has_save else ''))
+for windowed, does in ((False, ['SwitchToDifficultyScreen']), (True, ['SetLastScreen', 'SwitchDirectlyToDifficultyScreen'])):
+    if not root['bsPage']: choose(cp.COOP); choose(0)
+    root['isWindowed'] = windowed; root['bsGo'] = 'new'; sent.clear(); tick()
+    check([t for u, t in sent][-len(does):] == does, 'a new game asks for the difficulty%s' % (' in a window' if windowed else ''))
+root['isWindowed'] = False
+for word, entry, does in (('continue', 0, ['Command=PlayFrontEndSound 5', 'Command=PlayMovie FadeOut', 'gotoAndPlay']),
+                          ('new', 1, ['Command=SELECTEDNEWGAME', 'SwitchToDifficultyScreen']),
+                          ('load', 2, ['FSCommand:SelectedLoadGameFromFrontEnd', 'SwitchToStartLoadScreen'])):
+    if not root['bsPage']: choose(cp.COOP); choose(0)
+    root['bsGo'] = word; sent.clear(); tick()
+    check([t or u for u, t in sent][-len(does):] == does and root['selectorPos'] == entry and root['bsPage'] == 0 and labels() == before and root['bsGo'] == '', 'the lobby has the menu do "%s"' % word)
+    sent.clear(); tick()
+    check(sent == [('FSCommand:BsCoop', 'poll0')], 'once')
+root['bsGo'] = 'fresh2'; sent.clear(); tick()
+check([t or u for u, t in sent] == ['poll0', 'Command=LeftMainMenu', 'Command=SELECTEDNEWGAME', 'Command=SetMouseVisibility FALSE', 'FSCommand:HardModeSelected',
+      'Event=UIStartedNewGame, Tag=', 'Command=PlayMovie FadeOut', 'Command=open 0-lighthouse', 'FSCommand:BeganGameFromFrontEnd'], 'a friend starts a new game on the same difficulty')
+root['selectorPos'] = 0; holder['Slot0']['_visible'] = False
+choose(cp.COOP); choose(0); root['bsPw'] = 'PASSWORD - abc'
 choose(2); check(root['bsPage'] == cp.MAIN and shown()[0] == 'START CO-OP', 'BACK returns to Start/Join')
 choose(1)
 check(shown() == ['PASSWORD', 'CONNECT', 'BACK', ''], 'Join page %s' % shown())
@@ -136,8 +155,33 @@ for frame_no in cp.PAUSE_FRAMES:
     holder['Slot11']['Selectable'] = None
     root['_currentframe'] = frame_no
     sent = []
-    run(cp.on_pause_load(), root, sent)
+    rows = {i: (100.0 + 45 * n, 300.0 + 33.75 * n) for n, i in enumerate((0, 1, 2, 11, 3, 4, 5, 6, 7))}
+    for i, (y, hit) in rows.items():
+        holder['Slot%d' % i]['_y'] = y; root['Slot_F2_%d' % i] = Clip(_y=hit)
+    def places(): return {i: (holder['Slot%d' % i]['_y'], root['Slot_F2_%d' % i]['_y']) for i in rows}
+    root['bsGuest'] = '0'; root['bsWas'] = None
+    run(cp.on_pause_load(rows), root, sent)
     check(sent == [('FSCommand:BsCoop', 'paused')], 'pause screen %d announces itself' % frame_no)
+    check(places() == rows, 'and nothing moves for the host')
+    root['bsGuest'] = '1'
+    run(cp.on_pause_load(rows), root, sent)
+    seen = [holder['Slot%d' % i]['bsb']['text'] for i in (0, 1, 2, 11, 3) if holder['Slot%d' % i]['_visible']]
+    check(len(seen) == 3 and not holder['Slot1']['_visible'] and not holder['Slot2']['_visible'], 'a guest has no Save and no Load')
+    now = places(); order = [0, 11, 3, 4, 5, 6, 7]
+    check([now[i] for i in order] == [rows[i] for i in (0, 1, 2, 11, 3, 4, 5)], 'the rest move up to close the gap')
+    check(now[1][1] == now[2][1] == 2000, 'and their click areas are out of the way')
+    root['selectorPos'] = 0
+    check(walk(True, 6) == [0, 11, 3, 4, 5, 6, 0], 'guest arrows down')
+    check(walk(False, 6) == [0, 6, 5, 4, 3, 11, 0], 'guest arrows up')
+    for i in range(8):
+        root['selectorPos'] = i; sent.clear()
+        if (run(cp.on_pause_choose(), root, sent) == 'returned') != (i in (1, 2)): check(False, 'guest entry %d' % i)
+    run(cp.on_pause_load(rows), root, sent)
+    check(places() == now, 'opening the menu again changes nothing')
+    root['bsGuest'] = '0'
+    run(cp.on_pause_load(rows), root, sent)
+    check(places() == rows and holder['Slot1']['_visible'] and holder['Slot2']['Selectable'], 'and all is back after leaving')
+    sent = []
     root['selectorPos'] = 0
     check(walk(True, 8) == [0, 1, 2, 11, 3, 4, 5, 6, 0], 'pause arrows down')
     check(walk(False, 8) == [0, 6, 5, 4, 3, 11, 2, 1, 0], 'pause arrows up')

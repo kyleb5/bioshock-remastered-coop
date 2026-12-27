@@ -79,6 +79,8 @@ int main()
         have[s.slot] = s.on ? s.plasmid : 0;
     }
     Check(offFirst && std::equal(want, want + kTrackSlots, have) && EquipSteps(want, have).empty(), "slots end up as wanted, and a second time changes nothing");
+    Check(BetterFile({true, 10, 5}, {false, 20, 4}) && !BetterFile({false, 20, 9}, {true, 0, 1}), "what was kept since the last new game together goes first");
+    Check(BetterFile({true, 11, 1}, {true, 10, 9}) && BetterFile({false, 10, 9}, {false, 10, 8}) && !BetterFile({false, 10, 7}, {false, 10, 8}), "then the furthest, then the newest");
     Bag searched, after, back;
     searched.map = after.map = "1-Welcome";
     searched.emptied = {1, 0xFEDCBA9876543210ull};

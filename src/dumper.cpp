@@ -510,9 +510,10 @@ static void ReadCondition(PlayerState& out, uint32_t player)
     if (t != time) time = t, movedAt = now;
 #ifdef BSCOOP_VIEWTEST
     static uint64_t told = 0;
-    if (now - told > 500) told = now, Log("test: level clock %.2f, menu %d, wanted %d", t, ReadObject(level, kPauserF) != 0, PauseWanted());
+    if (now - told > 500) told = now, Log("test: level clock %.2f, menu %d, wanted %d, asked %d, held %d", t, ReadObject(level, kPauserF) != 0, PauseWanted(), PauseAsked(), PauseHeld());
 #endif
-    out.paused = g_fields[kTimeF].at && (PauseWanted() || ReadObject(level, kPauserF) != 0 || now - movedAt > 700);
+    out.paused = !g_fields[kTimeF].at ? 0 : PauseWanted() || ReadObject(level, kPauserF) != 0 ? kInMenu
+               : now - movedAt <= 700 || PauseHeld() ? kPlaying : PauseAsked() ? kKeyScreen : kLoading;
 }
 
 bool PlayerAlive() { return g_track.lastPlayer && ReadFloat(g_track.lastPlayer, kHealthF) > 0; }
@@ -539,6 +540,27 @@ bool SceneOn()
     if (!mask || !at[0].at || !at[1].at || !(Read32(player + at[0].at) & mask)) return false;
     uint32_t physics = Read32(player + at[1].at) & 255;
     return physics != 2 && physics != 4 && physics != 5;  // walking, falling, swimming: the player is free
+}
+
+bool RideOn()
+{
+    static Field at[3] = {{"Pawn", "bCannotFall", 0}, {"Pawn", "bCanJump", 0}, {"Pawn", "bCanCrouch", 0}};
+    static const char* const paths[] = {"Engine.Pawn.bCannotFall", "Engine.Pawn.bCanJump", "Engine.Pawn.bCanCrouch"};
+    static uint32_t mask[3] = {};
+    static bool looked = false;
+    const uint32_t player = g_track.lastPlayer;
+    if (!player) return false;
+    if (!looked) {
+        looked = true;
+        FindFields(at, 3);
+        for (int i = 0; i < 3; ++i) {
+            const uint32_t flag = FindObject("BoolProperty", paths[i]);
+            if (flag) mask[i] = Read32(flag + 0x9C);
+            if (!mask[i] || !at[i].at) Log("scene: %s not found", paths[i]), mask[i] = 0;
+        }
+    }
+    auto is = [&](int i) { return (Read32(player + at[i].at) & mask[i]) != 0; };
+    return (mask[0] && is(0)) || (mask[1] && mask[2] && !is(1) && !is(2));
 }
 
 // The game asks its scripts for the camera while drawing each frame, just before
@@ -800,7 +822,7 @@ void FindFields(Field* fields, int count)
         if (!obj) continue;
         std::string name = NameOf(g_track.names, g_track.objects, obj);
         for (int i = 0; i < count; ++i) {
-            if (name != fields[i].name || NameOf(g_track.names, g_track.objects, Read32(obj + g_track.objects.outer)) != fields[i].owner) continue;
+            if (_stricmp(name.c_str(), fields[i].name) || _stricmp(NameOf(g_track.names, g_track.objects, Read32(obj + g_track.objects.outer)).c_str(), fields[i].owner)) continue;
             std::string kind = NameOf(g_track.names, g_track.objects, ClassOf(obj));
             if (kind.size() > 8 && kind.compare(kind.size() - 8, 8, "Property") == 0) fields[i].at = Read32(obj + field);
         }
@@ -843,13 +865,14 @@ struct NameIndex {
     }
 } g_nameIndex;
 
-bool IsKind(uint32_t object, const char* cls)
+bool IsKind(uint32_t object, const char* cls) { return IsClass(ClassOf(object), cls); }
+
+bool IsClass(uint32_t c, const char* cls)
 {
     static std::mutex lock;
     // By name as well: after a load another class can be where this one was.
     static std::map<std::pair<uint64_t, std::string>, bool> known;
     static uint32_t parentAt = 0;
-    uint32_t c = ClassOf(object);
     if (!c) return false;
     std::lock_guard<std::mutex> hold(lock);
     if (!parentAt) {  // where a class says what it was made from: seen on two that are known

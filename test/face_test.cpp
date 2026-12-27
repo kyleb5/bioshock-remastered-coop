@@ -32,13 +32,15 @@ static Picture Make(ID3D11Device* device, std::vector<uint8_t> data, int wide, i
     Picture p;
     D3D11_TEXTURE2D_DESC d = {};
     d.Width = d.Height = wide, d.MipLevels = sizes, d.ArraySize = 1, d.Format = DXGI_FORMAT_BC1_UNORM, d.SampleDesc.Count = 1, d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-    std::vector<D3D11_SUBRESOURCE_DATA> each(sizes);
-    size_t at = 0;
-    for (int i = 0; i < sizes; at += Bytes(wide >> i++)) each[i] = {&data[at], static_cast<UINT>(wide >> i) * 2, 0};
-    device->CreateTexture2D(&d, each.data(), &p.texture);
+    device->CreateTexture2D(&d, nullptr, &p.texture);  // made empty and filled later, as the game does
     if (p.texture) device->CreateShaderResourceView(p.texture, nullptr, &p.view);
     p.data = data, p.wide = wide, p.sizes = sizes;
     return p;
+}
+static void Fill(ID3D11DeviceContext* context, const Picture& p)
+{
+    size_t at = 0;
+    for (int i = 0; i < p.sizes; at += Bytes(p.wide >> i++)) context->UpdateSubresource(p.texture, i, nullptr, &p.data[at], static_cast<UINT>(p.wide >> i) * 2, 0);
 }
 // Counts the blocks that changed inside the head's part and outside it.
 static void Compare(ID3D11Device* device, ID3D11DeviceContext* context, const Picture& p, int& inside, int& outside)
@@ -70,7 +72,7 @@ int wmain(int argc, wchar_t** argv)
 {
     int failures = 0;
     auto check = [&](bool ok, const char* what) { printf("%s  %s\n", ok ? "PASS" : "FAIL", what); failures += !ok; };
-    std::wstring folder = argc > 1 ? argv[1] : L"E:\\SteamLibrary\\steamapps\\common\\BioShock Remastered\\ContentBaked\\pc\\BulkContent";
+    std::wstring folder = argc > 1 ? argv[1] : L"C:\\Program Files (x86)\\Steam\\steamapps\\common\\BioShock Remastered\\ContentBaked\\pc\\BulkContent";
     ID3D11Device* device = nullptr;
     ID3D11DeviceContext* context = nullptr;
     if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context))) {
@@ -89,6 +91,7 @@ int wmain(int argc, wchar_t** argv)
         }
         fclose(f);
     }
+    FriendFaceWatch(device);  // the mod is there before the level's pictures are
     std::vector<Picture> p;
     for (auto& s : skin) p.push_back(Make(device, s, 2048, 5));
     p.push_back(Make(device, {skin[0].begin() + Bytes(2048), skin[0].end()}, 1024, 4));  // the game was set to smaller pictures
@@ -98,19 +101,26 @@ int wmain(int argc, wchar_t** argv)
     check(made, "pictures made");
     auto frames = [&](int count) {
         for (int i = 0; i < count; ++i) {
-            for (auto& x : p) context->PSSetShaderResources(0, 1, &x.view);
             FriendFaceFrame(device, context);
             Sleep(10);
         }
     };
     int in, out;
-    frames(20);
-    check(!g_found, "nothing happens without a friend in the level");
+    for (int i = 0; i < 20; ++i) FriendFaceFrame(nullptr, nullptr), Sleep(5);  // the overlay has not drawn yet
+    frames(80);  // still empty at the first look
+    check(!g_found, "empty pictures are not taken for the skin");
+    for (auto& x : p) Fill(context, x);
+    uint64_t begin = GetTickCount64();
+    while (g_found < 4 && GetTickCount64() - begin < 20000) frames(5);
+    frames(50);
+    check(g_found == 4, "all of the skin is recognised once it is filled");
+    Compare(device, context, p[0], in, out);
+    check(!g_painted && !in && !out, "nothing is painted without a friend in the level");
     g_body = true;
     uint64_t start = GetTickCount64();
     while (g_painted < 4 && GetTickCount64() - start < 20000) frames(5);
     printf("      %llu ms\n", GetTickCount64() - start);
-    check(g_found == 4 && g_painted == 4, "all of the skin is recognised and painted");
+    check(g_found == 4 && g_painted == 4, "all of the skin is painted");
     const char* const kName[] = {"colours", "bumps", "shine", "smaller colours"};
     for (int i = 0; i < 4; ++i) {
         Compare(device, context, p[i], in, out);
@@ -121,6 +131,17 @@ int wmain(int argc, wchar_t** argv)
     check(!in && !out, "other pictures are left alone");
     frames(300);
     check(g_found == 4, "each is painted once");
+    // a picture the game is done with is not kept
+    Picture spare = Make(device, skin[0], 2048, 5);
+    g_body = false;
+    Fill(context, spare);
+    while (g_found < 5 && GetTickCount64() - start < 40000) frames(5);
+    spare.view->Release();
+    spare.texture->AddRef();
+    ULONG held = spare.texture->Release();
+    spare.texture->Release();
+    frames(5);
+    check(g_found == 5 && held == 2, "a waiting picture is held once");
     printf("%d failures\n", failures);
     return failures != 0;
 }

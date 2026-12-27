@@ -148,13 +148,31 @@ int main()
     WorldCommand(L"SAVEGAME x");
     WorldCommand(L"PUSHINPUTCONTEXT NullInput");
     Check(!WorldMaySave(L"QuickSave"), "other commands do not turn saving on");
+    Check(WorldMayLoad(L"mine"), "without the friend there, loading is this player's own business");
+    WorldNews();
+    WorldVisiting(true);
+    Check(!WorldMaySave(L"AutoSave_MainGame") && !WorldNews(), "the game's own autosave is stopped without a word");
+    Check(!WorldMayLoad(L"mine") && WorldNews() && WorldIsHosts(), "with the friend, only the host can load, and the player is told");
+    Check(!WorldCommand(L"LOADGAME mine") && !WorldCommand(L"LOADGAMEFROMINDEX 0") && !WorldCommand(L" NativeQuickLoad"),
+          "from the menu or with the quick load key");
+    Check(WorldCommand(L"LOADGAME BsCoopJoin") && WorldMayLoad(L"BsCoopJoin") && WorldCommand(L"PauseGame"),
+          "the host's world still loads, and other commands work");
     WorldBeforeLoad(L"BsCoopJoin");
     Check(there() && Read(joined) == content, "dying can load the host's level again");
     WorldAfterLoad(L"BsCoopJoin");
     Check(!WorldMenuReady(), "the main menu has not been reached yet");
     WorldCommand(L"EnteredMainMenu");
     Check(WorldMenuReady(), "until the game says so");
+    Check(WorldMayLoad(L"mine") && WorldCommand(L"LOADGAME mine"), "at the main menu they can load again");
     Check(WorldMaySave(L"QuickSave") && !WorldIsHosts(), "back at the main menu, saving works again");
+    WorldCommand(L"open 0-lighthouse");
+    Check(WorldMaySave(L"AutoSave_MainGame") && !WorldIsHosts(), "a new game of their own saves as always");
+    Check(WorldAskFresh() && WorldMaySave(L"QuickSave"), "asked to start a new game with the host");
+    WorldCommand(L"open 0-lighthouse");
+    Check(WorldIsHosts() && WorldLoading() == LoadStep::Read && !WorldMaySave(L"AutoSave_MainGame"), "which is the host's from the start: nothing is saved");
+    WorldCommand(L"EnteredMainMenu");
+    WorldCommand(L"open 0-lighthouse");
+    Check(!WorldIsHosts() && WorldMaySave(L"AutoSave_MainGame"), "and the next one is their own again");
     WorldBeforeLoad(L"BsCoopJoin"); WorldAfterLoad(L"BsCoopJoin");
     WorldBeforeLoad(L"AutoSave_MainGame");
     Check(WorldMaySave(L"QuickSave"), "and after loading a save of their own");
@@ -174,10 +192,20 @@ int main()
     PauseShare(true, true);
     Check(PauseAnswer(1, t) == 1, "both paused: everything stops");
     Check(PauseAnswer(0, t) == 0, "a paused friend never stops the one playing");
+    PauseShare(true, true, true);
+    Check(PauseAnswer(0, t) == 1, "but in a ride together it waits for them");
+    PauseShare(true, false, true);
+    Check(PauseAnswer(1, t) == 1 && PauseAnswer(0, t) == 0, "and one's own pause holds the ride as well");
     PauseShare(true, false);
     Check(PauseAnswer(1, t + 5000) == 1, "if the friend goes quiet, pausing works as always");
     PauseShare(false, false);
     Check(PauseAnswer(1, t) == 1, "and when they have left");
+    PauseHold(true);
+    t = GetTickCount64();
+    Check(PauseHeld() && PauseAnswer(0, t) != 0, "waiting for the friend at the start of a level, it stands still");
+    Check(PauseAnswer(0, t + 5000) == 0, "but never for good if nothing more is heard");
+    PauseHold(false);
+    Check(!PauseHeld() && PauseAnswer(0, t) == 0, "and goes on once they are in");
 
     // wrapping a function: add(ecx unused, a, b), starting as the game's do
     static const uint8_t code[] = {0x55, 0x8B, 0xEC, 0x6A, 0xFF, 0x8B, 0x45, 0x08, 0x03, 0x45, 0x0C, 0x8B, 0xE5, 0x5D, 0xC2, 0x08, 0x00};
@@ -199,7 +227,7 @@ int main()
     RemoveDirectoryW(root.c_str());
 
     // the real game's file, laid out as Windows loads it
-    HMODULE exe = LoadLibraryExW(L"E:\\SteamLibrary\\steamapps\\common\\BioShock Remastered\\Build\\Final\\BioshockHD.exe",
+    HMODULE exe = LoadLibraryExW(L"C:\\Program Files (x86)\\Steam\\steamapps\\common\\BioShock Remastered\\Build\\Final\\BioshockHD.exe",
                                  nullptr, DONT_RESOLVE_DLL_REFERENCES);
     WorldEngine real;
     Check(exe && real.Load(reinterpret_cast<uint8_t*>(exe)), "the save and load code is where expected in the installed game");

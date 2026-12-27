@@ -70,6 +70,29 @@ static int Behaviour()
     written.clear();
     page("poll3");
     check(written == "_root.bsPw=pw3;_root.bsSt=st;", "join page gets its text");
+    written.clear();
+    page("paused");
+    check(written == "_root.bsGuest=0;", "the pause menu is told this player is not a guest");
+    written.clear();
+    MenuSetGuest(true);
+    page("paused");
+    check(written == "_root.bsGuest=1;", "and when they are");
+    written.clear();
+    check(MenuNewGame() < 0, "no new game yet");
+    MenuGo("continue");
+    page("poll0");
+    page("poll0");
+    check(written == "_root.bsGo=continue;" && MenuStartScreen(), "the menu is told once what to do");
+    auto game = [&](const char* name, const char* args) { reinterpret_cast<Handler>(fakeSlot)(const_cast<char*>("menu"), name, args, nullptr); };
+    int had = forwarded;
+    game("HardModeSelected", "");
+    game("RunConsoleCommand", "Command=open 0-lighthouse");
+    check(MenuNewGame() == 2 && MenuNewGame() < 0 && forwarded == had + 2, "a new game and its difficulty are seen, and still reach the game");
+    MenuFresh(2);
+    MenuOnFrame();
+    MenuOnFrame();
+    check(MenuNewGame() < 0 && forwarded == had + 10, "a friend's new game gives the game its commands, once");
+    forwarded = had;
     page("do host");
     check(chosen == "host" && forwarded == 1, "a chosen entry reaches the mod");
     page("do invite");
@@ -84,7 +107,7 @@ static int Behaviour()
 int wmain(int argc, wchar_t** argv)
 {
     const wchar_t* game = argc > 1 ? argv[1]
-        : L"E:\\SteamLibrary\\steamapps\\common\\BioShock Remastered\\Build\\Final\\BioshockHD.exe";
+        : L"C:\\Program Files (x86)\\Steam\\steamapps\\common\\BioShock Remastered\\Build\\Final\\BioshockHD.exe";
     HMODULE m = LoadLibraryExW(game, nullptr, DONT_RESOLVE_DLL_REFERENCES);
     if (!m) {
         printf("could not map the game (%lu)\n", GetLastError());

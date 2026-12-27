@@ -1,5 +1,5 @@
 import swf, struct
-raw, start, tags = swf.load(r'E:/SteamLibrary/steamapps/common/BioShock Remastered/ContentBaked/pc/FlashMovies/pausePC.swf.bscoop-original')
+raw, start, tags = swf.load(r'C:/Program Files (x86)/Steam/steamapps/common/BioShock Remastered/ContentBaked/pc/FlashMovies/pausePC.swf.bscoop-original')
 T = list(swf.timelines(tags))
 fields = {}
 for sid, fr, i, code, b in T:

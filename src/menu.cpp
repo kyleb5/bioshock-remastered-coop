@@ -5,12 +5,20 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 
 namespace {
 using Handler = void(__cdecl*)(void* movie, const char* command, const char* args, void* user);
 std::atomic<Handler> g_game{nullptr};
-std::atomic<bool> g_works{false};
-std::atomic<ULONGLONG> g_polled{0};
+std::atomic<bool> g_works{false}, g_guest{false}, g_mate{false};
+std::atomic<ULONGLONG> g_polled{0}, g_startScreen{0};
+std::mutex g_goLock;
+std::string g_go;                    // for the menu to do next
+std::atomic<int> g_level{1}, g_newGame{0};  // the difficulty last chosen; 1 more than that once a new game starts
+std::atomic<int> g_fresh{-1};        // start a new game on this difficulty, with no page of the menu involved
+std::atomic<void*> g_movie{nullptr}, g_user{nullptr};  // the menu, as it last gave the game a command
+std::atomic<bool> g_onMain{false};
+std::atomic<bool> g_legal{false};    // the game's account or legal box is open; the menu does nothing while it is
 MenuPage g_page = {};
 void* g_setVariable = nullptr;
 
@@ -46,6 +54,14 @@ void Page(void* movie, const char* args)
         g_polled = GetTickCount64();
         if (g_page.choose) g_page.choose(args + 3);
     } else if (strncmp(args, "poll", 4) == 0) {
+        g_startScreen = GetTickCount64();
+        std::string go;
+        {
+            std::lock_guard<std::mutex> hold(g_goLock);
+            go.swap(g_go);
+        }
+        if (!go.empty()) Log("menu: asked for \"%s\"", go.c_str()), SetText(movie, "_root.bsGo", go.c_str());
+        if (args[4] == '0') return;  // no co-op page up
         g_polled = GetTickCount64();
         if (!g_works.exchange(true)) Log("menu: co-op page is up");
         int page = atoi(args + 4);
@@ -56,6 +72,8 @@ void Page(void* movie, const char* args)
         SetText(movie, "_root.bsSt", status.c_str());     // into its own entries
     } else if (strcmp(args, "ready") == 0) {
         Log("menu: the game loaded the CO-OP menu");
+    } else if (strcmp(args, "paused") == 0) {
+        SetText(movie, "_root.bsGuest", g_guest ? "1" : "0");  // the screen arranges itself by it next
     }
 }
 
@@ -64,6 +82,18 @@ void __cdecl Listen(void* movie, const char* command, const char* args, void* us
     if (command && strcmp(command, "BsCoop") == 0) {
         if (args) Page(movie, args);
         return;
+    }
+    if (command) {
+        g_movie = movie, g_user = user;
+#ifdef BSCOOP_VIEWTEST
+        if (!args || !strstr(args, "Trace")) Log("menu says: %s %.80s", command, args ? args : "");
+#endif
+        static const char* const kLevels[] = {"EasyModeSelected", "NormalModeSelected", "HardModeSelected", "ExtremeModeSelected"};
+        for (int i = 0; i < 4; ++i) if (strcmp(command, kLevels[i]) == 0) g_level = i;
+        if (args && strstr(args, "Command=EnteredMainMenu")) g_onMain = true;
+        if (args && (strstr(args, "Command=LeftMainMenu") || strstr(args, "LevelLoadingScreenStarted"))) g_onMain = false;
+        if (args && strstr(args, "inputcontext DNAUIActive")) g_legal = strstr(args, "pushinput") != nullptr;
+        if (args && strcmp(command, "RunConsoleCommand") == 0 && strstr(args, "open 0-lighthouse")) g_newGame = g_level + 1;
     }
     if (Handler game = g_game) game(movie, command, args, user);
 }
@@ -138,10 +168,44 @@ void** FindMenuSlot(const unsigned char* image, size_t size)
     return found;
 }
 
+void MenuGo(const char* what)
+{
+    std::lock_guard<std::mutex> hold(g_goLock);
+    g_go = what;
+}
+// The same commands the difficulty screen gives, in its order.
+void MenuFresh(int level) { g_fresh = level; }
+void MenuOnFrame()
+{
+    int level = g_fresh.exchange(-1);
+    Handler game = g_game;
+    void *movie = g_movie, *user = g_user;
+    if (level < 0 || level > 3 || !game || !movie) return;
+    auto run = [&](const char* line) { game(movie, "RunConsoleCommand", line, user); };
+    if (g_legal.exchange(false)) run("Command=popinputcontext DNAUIActive"), run("Command=CloseDnaPage");
+    static const char* const kLevels[] = {"EasyModeSelected", "NormalModeSelected", "HardModeSelected", "ExtremeModeSelected"};
+    run("Command=LeftMainMenu");
+    run("Command=SELECTEDNEWGAME");
+    run("Command=SetMouseVisibility FALSE");
+    game(movie, kLevels[level], "", user);
+    game(movie, "TriggerEffectEvent", "Event=UIStartedNewGame, Tag=", user);
+    run("Command=PlayMovie FadeOut");
+    run("Command=open 0-lighthouse");
+    game(movie, "BeganGameFromFrontEnd", "", user);
+    Log("menu: started a new game, difficulty %d", level);
+}
+bool MenuStartScreen() { return GetTickCount64() - g_startScreen < 1000; }
+int MenuNewGame() { return g_newGame.exchange(0) - 1; }
+void MenuSetGuest(bool guest) { g_guest = guest; }
+void MenuSetMate(bool mate) { g_mate = mate; }
 void MenuSetPage(const MenuPage& page) { g_page = page; }
 void MenuSetSetter(void* setVariable) { g_setVariable = setVariable; }
+bool MenuOnMain() { return g_onMain && !g_legal; }
 bool MenuPageWorks() { return g_works; }
 bool MenuPageShowing() { return GetTickCount64() - g_polled < 500; }
+
+static std::atomic<bool> g_hooked{false};
+bool MenuHooked() { return g_hooked; }
 
 void MenuHookTick()
 {
@@ -164,4 +228,5 @@ void MenuHookTick()
     InterlockedExchangePointer(slot, reinterpret_cast<void*>(&Listen));
     if (!installed) Log("menu: listening for the CO-OP entry");
     installed = true;
+    g_hooked = true;
 }

@@ -4,6 +4,7 @@
 #include "session.h"
 
 #include <atomic>
+#include <vector>
 
 // Same shape as CCallbackBase in the Steamworks SDK; Steam calls into it.
 struct SteamCallback {
@@ -43,12 +44,28 @@ struct SteamApi {
     int (__cdecl* Relationship)(void*, uint64_t user);
     void (__cdecl* InviteDialog)(void*, uint64_t lobby);
     bool (__cdecl* SetRichPresence)(void*, const char* key, const char* value);
+    void* (__cdecl* Utils)();
+    int (__cdecl* FriendCount)(void*, int flags);
+    uint64_t (__cdecl* FriendByIndex)(void*, int index, int flags);
+    const char* (__cdecl* FriendName)(void*, uint64_t);
+    int (__cdecl* FriendState)(void*, uint64_t);
+    bool (__cdecl* FriendGame)(void*, uint64_t, void* game);  // 24 bytes; the first 8 say which
+    int (__cdecl* FriendFace)(void*, uint64_t);               // 64 x 64; 0 while Steam has none
+    bool (__cdecl* AskAbout)(void*, uint64_t, bool nameOnly);
+    bool (__cdecl* ImageSize)(void*, int image, uint32_t* w, uint32_t* h);
+    bool (__cdecl* ImagePixels)(void*, int image, uint8_t* rgba, int bytes);
+    bool (__cdecl* InviteUser)(void*, uint64_t lobby, uint64_t user);
 };
 
 bool LoadSteamApi(SteamApi& api);  // from the already loaded steam_api.dll
 
+struct SteamFriend { uint64_t id; std::string name; int state; };  // state: offline, away, online, in another game, in this one
+
 class SteamLink : public Link {
 public:
+    std::vector<SteamFriend> Friends() const;  // those in this game first, then by state and name
+    bool Picture(uint64_t user, int& w, int& h, std::vector<uint32_t>& rgba) const;  // false: ask again later
+    bool InviteOne(uint64_t user);             // straight to that friend, without Steam's popup
     bool Init(const SteamApi& api);
     void Host(const std::string& tag);
     void Join(const std::string& tag);
@@ -131,5 +148,7 @@ private:
     uint64_t self_ = 0, peer_ = 0, blocked_ = 0, lobby_ = 0, call_ = 0, deadline_ = 0, hostId_ = 0;
     bool host_ = false, ready_ = false;
     bool wantInvite_ = false;
+    std::vector<uint64_t> wanted_;   // to be invited once there is a lobby
+    void* utils_ = nullptr;
     bool invitesOpen_ = false;       // the host is inviting to this lobby
 };

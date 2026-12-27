@@ -1,5 +1,6 @@
 #include "steamlink.h"
 
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
 
@@ -9,6 +10,8 @@ constexpr int kUnreliable = 0, kReliable = 2;
 constexpr int kInvisible = 3;  // searchable, but not shown to friends
 constexpr int kWorldwide = 3;
 constexpr int kFriend = 3;     // k_EFriendRelationshipFriend
+constexpr int kReal = 4;       // k_EFriendFlagImmediate: friends, not requests or blocked people
+constexpr uint32_t kThisGame = 409710;
 
 template <class F>
 bool Get(HMODULE dll, F& fn, const char* name)
@@ -55,6 +58,17 @@ bool LoadSteamApi(SteamApi& a)
     NEED(Relationship, "SteamAPI_ISteamFriends_GetFriendRelationship");
     NEED(InviteDialog, "SteamAPI_ISteamFriends_ActivateGameOverlayInviteDialog");
     NEED(SetRichPresence, "SteamAPI_ISteamFriends_SetRichPresence");
+    NEED(Utils, "SteamAPI_SteamUtils_v009");
+    NEED(FriendCount, "SteamAPI_ISteamFriends_GetFriendCount");
+    NEED(FriendByIndex, "SteamAPI_ISteamFriends_GetFriendByIndex");
+    NEED(FriendName, "SteamAPI_ISteamFriends_GetFriendPersonaName");
+    NEED(FriendState, "SteamAPI_ISteamFriends_GetFriendPersonaState");
+    NEED(FriendGame, "SteamAPI_ISteamFriends_GetFriendGamePlayed");
+    NEED(FriendFace, "SteamAPI_ISteamFriends_GetMediumFriendAvatar");
+    NEED(AskAbout, "SteamAPI_ISteamFriends_RequestUserInformation");
+    NEED(ImageSize, "SteamAPI_ISteamUtils_GetImageSize");
+    NEED(ImagePixels, "SteamAPI_ISteamUtils_GetImageRGBA");
+    NEED(InviteUser, "SteamAPI_ISteamMatchmaking_InviteUserToLobby");
 #undef NEED
     return true;
 }
@@ -94,6 +108,7 @@ bool SteamLink::Init(const SteamApi& api)
     matchmaking_ = api_.Matchmaking();
     friends_ = api_.Friends();
     networking_ = api_.Networking();
+    utils_ = api_.Utils();
     if (!user || !matchmaking_ || !friends_ || !networking_) {
         Log("co-op: Steam is not ready");
         return false;
@@ -176,6 +191,58 @@ void SteamLink::Invite()
     if (overlayAwake && !overlayAwake()) Log("co-op: Invite Friend is waiting for Steam's overlay to wake");
 }
 
+std::vector<SteamFriend> SteamLink::Friends() const
+{
+    std::vector<SteamFriend> out;
+    if (!ready_) return out;
+    int n = api_.FriendCount(friends_, kReal);
+    for (int i = 0; i < n && i < 2000; ++i) {
+        uint64_t id = api_.FriendByIndex(friends_, i, kReal);
+        const char* name = id ? api_.FriendName(friends_, id) : nullptr;
+        if (!name) continue;
+        int state = api_.FriendState(friends_, id);  // 0 offline, 1 online, 2 busy, 3 away, 4 snooze, 5 and 6 online
+        SteamFriend f = {id, name, state == 0 || state == 7 ? 0 : state == 3 || state == 4 ? 1 : 2};
+        uint64_t game[4] = {};
+        if (f.state && api_.FriendGame(friends_, id, game) && game[0]) f.state = static_cast<uint32_t>(game[0] & 0xFFFFFF) == kThisGame ? 4 : 3;
+        out.push_back(f);
+    }
+    std::sort(out.begin(), out.end(), [](const SteamFriend& a, const SteamFriend& b) {
+        if (a.state != b.state) return a.state > b.state;
+        int by = _stricmp(a.name.c_str(), b.name.c_str());
+        return by ? by < 0 : a.id < b.id;
+    });
+    return out;
+}
+
+bool SteamLink::Picture(uint64_t user, int& w, int& h, std::vector<uint32_t>& rgba) const
+{
+    if (!ready_ || !utils_ || !user) return false;
+    int image = api_.FriendFace(friends_, user);
+    if (image <= 0) {
+        api_.AskAbout(friends_, user, false);
+        return false;
+    }
+    uint32_t wide = 0, high = 0;
+    if (!api_.ImageSize(utils_, image, &wide, &high) || !wide || !high || wide > 256 || high > 256) return false;
+    rgba.resize(static_cast<size_t>(wide) * high);
+    w = static_cast<int>(wide), h = static_cast<int>(high);
+    return api_.ImagePixels(utils_, image, reinterpret_cast<uint8_t*>(rgba.data()), static_cast<int>(rgba.size() * 4));
+}
+
+bool SteamLink::InviteOne(uint64_t user)
+{
+    if (!host_ || step_ == Step::Off || !user) return false;
+    invitesOpen_ = true;
+    ShowJoinable();
+    if (step_ != Step::InLobby) {
+        wanted_.push_back(user);
+        return true;
+    }
+    bool sent = api_.InviteUser(matchmaking_, lobby_, user);
+    Log(sent ? "co-op: invite sent" : "co-op: Steam did not send the invite");
+    return sent;
+}
+
 // What makes Steam offer "Invite to Game" and "Join Game".
 void SteamLink::ShowJoinable()
 {
@@ -213,6 +280,9 @@ void SteamLink::Finish()
         step_ = Step::InLobby;
         Log("co-op: hosting, waiting for a friend");
         ShowJoinable();
+        std::vector<uint64_t> wanted;
+        wanted.swap(wanted_);
+        for (uint64_t user : wanted) InviteOne(user);
     } else if (step == Step::Searching) {
         uint32_t count;
         memcpy(&count, result_.data, 4);
@@ -319,4 +389,5 @@ void SteamLink::Leave()
     if (invitesOpen_) api_.SetRichPresence(friends_, "connect", "");
     invitesOpen_ = false;
     wantInvite_ = false;
+    wanted_.clear();
 }

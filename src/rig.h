@@ -291,7 +291,10 @@ private:
         V hand[2] = {man.arm[0].wrist - from, man.arm[1].wrist - from}, both = (hand[0] + hand[1]) * 0.5f;
         // Hands that work together keep their distance; hands apart go out with the shoulders.
         const float apart = Smooth((Length(hand[1] - hand[0]) - 30) / 14), wide = Mix(1.0f, 2.3f, apart);
-        const V at = shoulders + both * 1.45f + Turn(chest, {6, 0, 0});
+        V at = shoulders + both * 1.45f + Turn(chest, {6, 0, 0});
+        // Down at a friend on the floor no further than the man's: the gloves would fill that friend's view.
+        const V own = from + both;
+        at.x = Mix(at.x, std::fmin(at.x, own.x - 6), Clamp((60 - own.z) / 25, 0, 1));
         for (int s = 0; s < 2; ++s) {
             p.arm[s].wrist = at + (hand[s] - both) * wide;
             p.arm[s].wrist.z = std::fmax(p.arm[s].wrist.z, 15.0f);

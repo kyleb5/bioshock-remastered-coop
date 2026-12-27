@@ -12,6 +12,7 @@
 #include <cstring>
 
 bool PauseWanted() { return false; }  // no menus here
+bool PauseAsked() { return true; }
 
 static bool said;
 
@@ -31,6 +32,8 @@ uint32_t FindObject(const char*, const char*) { return 0; }
 void FindNameNumbers(const char* const*, int, int*) {}
 uint32_t ObjectAt(uint32_t) { return 0; }
 uint32_t ObjectIndex(uint32_t) { return 0; }
+int NameSuffix(uint32_t) { return 0; }
+void PathText(uint32_t, char* out, int) { *out = 0; }
 uint32_t ClassOf(uint32_t) { return 0; }
 
 static uint8_t* image;
@@ -301,7 +304,7 @@ int wmain(int argc, wchar_t** argv)
     auto check = [&](bool ok, const char* what) { printf("%s  %s\n", ok ? "PASS" : "FAIL", what); failures += !ok; };
 
     const wchar_t* path = argc > 1 ? argv[1]
-        : L"E:\\SteamLibrary\\steamapps\\common\\BioShock Remastered\\Build\\Final\\BioshockHD.exe";
+        : L"C:\\Program Files (x86)\\Steam\\steamapps\\common\\BioShock Remastered\\Build\\Final\\BioshockHD.exe";
     image = reinterpret_cast<uint8_t*>(LoadLibraryExW(path, nullptr, DONT_RESOLVE_DLL_REFERENCES));
     if (!image) { printf("FAIL  cannot map the game program\n"); return 1; }
 
@@ -527,6 +530,13 @@ int wmain(int argc, wchar_t** argv)
           "a wider screen shows less above and below");
     check(OnScreen(cam, above, 16 / 9.f, sx, sy, deep) && sy < .4f, "up is up");
     check(!OnScreen(cam, back, 16 / 9.f, sx, sy, deep), "behind is nowhere");
+    {
+        float r, d;
+        OffScreen(cam, back, r, d);
+        check(d > .9f, "the arrow to what is behind points down");
+        OffScreen(cam, right, r, d);
+        check(r > .9f, "and to the right for what is there");
+    }
     cam.rotation[2] = 16384;  // lying on the right side
     check(OnScreen(cam, above, 4 / 3.f, sx, sy, deep) && sx < .4f && std::fabs(sy - .5f) < .001f, "a tilted view: what is above is off to the left");
     cam.rotation[2] = 0;

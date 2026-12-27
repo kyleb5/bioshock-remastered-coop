@@ -30,8 +30,6 @@ PAGES = {
               11: ('', None)},         # status line, blank until there is news
 }
 URL = 'FSCommand:BsCoop'
-# What the mod shows in the password line while nothing has been typed.
-NO_PASSWORD = ('ENTER PASSWORD', 'PASSWORD - _')
 
 def action(op, data=b''):
     return bytes([op]) + (struct.pack('<H', len(data)) + data if op >= 0x80 else b'')
@@ -45,6 +43,7 @@ def push(*values):
         if v is Undefined: data += b'\x03'
         elif isinstance(v, bool): data += b'\x05' + bytes([v])
         elif isinstance(v, int): data += b'\x07' + struct.pack('<i', v)
+        elif isinstance(v, float): data += b'\x01' + struct.pack('<f', v)
         else: data += b'\x00' + v.encode('latin1') + b'\0'
     return action(0x96, data)
 
@@ -129,19 +128,51 @@ def send(word):
     """Tells the mod "<word><page>"."""
     return push(URL, word) + get('bsPage') + ADD + GETURL2
 
+def as_root(code):
+    """Runs code as if it stood on the menu itself. The menu's functions look for
+    its variables where the calling code is, and a clip of our own has none."""
+    return action(0x8B, b'_root\0') + code + action(0x8B, b'\0')
+
 def go(page):
     return leave() if page == 0 else show(page)
 
 def start_hosting():
-    """Tells the mod to host, then lets the game act as if Continue had been
-    chosen, or New Game when there is no save. Nothing returns here: the
-    script runs on into the game's own handling of that entry."""
+    """Opens the lobby, which the mod draws over this page. "saved" says that
+    there is a saved game to continue. Without a password the mod makes one up:
+    a friend can be invited, or told the one the lobby shows."""
     row = next(i for i, (_, what) in PAGES[HOSTING].items() if what == 'start')
-    pick = put('selectorPos', push(1)) + when(get('bsV0'), put('selectorPos', push(0)))
-    go_in = geturl(URL, 'do host') + leave() + pick
-    for blank in NO_PASSWORD:          # nothing typed yet: stay on the page
-        go_in = when(get('bsPw') + push(blank) + EQUALS + NOT, go_in)
-    return when(on_page(HOSTING), when(is_row(row), go_in))
+    go_in = when(get('bsV0'), geturl(URL, 'do saved')) + geturl(URL, 'do host')
+    return when(on_page(HOSTING), when(is_row(row), go_in + push(Undefined) + RETURN))
+
+LEVELS = ('EasyModeSelected', 'NormalModeSelected', 'HardModeSelected', 'ExtremeModeSelected')
+
+def obey():
+    """What the mod asks of the menu, in _root.bsGo. For the host, choosing one
+    of the game's own entries. For the friend, starting a new game at the same
+    time and on the same difficulty as the host, as the difficulty screen does."""
+    def run(command):
+        return geturl('FSCommand:RunConsoleCommand', 'Command=' + command)
+    def call(name):
+        return push(0) + root() + push(name) + CALLMETHOD + POP
+    # What the menu itself does for these. SwitchToDifficultyScreen shows the brightness
+    # screen first on a full screen; in a window it calls the next one by its bare name,
+    # which is not found from here.
+    does = {'continue': run('PlayFrontEndSound 5') + run('PlayMovie FadeOut') + put('CommandDelay', push('CONTINUEGAME'))
+                        + push(2, 1) + get('CommandDelayer') + push('gotoAndPlay') + CALLMETHOD + POP,
+            'new': put('fromNGP', push(False)) + run('SELECTEDNEWGAME') + when(get('isWindowed') + NOT, call('SwitchToDifficultyScreen'))
+                   + when(get('isWindowed'), call('SetLastScreen') + call('SwitchDirectlyToDifficultyScreen')),
+            'load': geturl('FSCommand:SelectedLoadGameFromFrontEnd', '') + call('SwitchToStartLoadScreen')}
+    code = b''
+    for word, entry in (('continue', 0), ('new', 1), ('load', 2)):
+        code += when(get('bsGo') + push(word) + EQUALS,
+                     put('bsGo', push('')) + when(on_page(0) + NOT, leave()) + put('selectorPos', push(entry))
+                     + as_root(run('LeftMainMenu') + run('PlayFrontEndSound 2') + does[word]))
+    for i, level in enumerate(LEVELS):
+        code += when(get('bsGo') + push('fresh%d' % i) + EQUALS,
+                     put('bsGo', push('')) + run('LeftMainMenu') + run('SELECTEDNEWGAME') + run('SetMouseVisibility FALSE')
+                     + geturl('FSCommand:' + level, '') + geturl('FSCommand:TriggerEffectEvent', 'Event=UIStartedNewGame, Tag=')
+                     + run('PlayMovie FadeOut') + run('open 0-lighthouse') + geturl('FSCommand:BeganGameFromFrontEnd', ''))
+    return code
 
 def on_choose(sound):
     """Goes into the menu's AcceptOrSelect, before any entry is acted on."""
@@ -177,21 +208,47 @@ def on_arrow(down):
     out_of = put('selectorPos', push(before))       # the game then steps on to the next
     step = when(is_row(before), when(can, into)) + when(is_row(COOP), out_of)
     here = [get('StartScreenPlus')] + [push(n) for n in PAUSE_FRAMES]
-    return b''.join(when(get('_currentframe') + f + EQUALS, step) for f in here)
+    code = b''.join(when(get('_currentframe') + f + EQUALS, step) for f in here)
+    # A guest has no SAVE and LOAD: down from CONTINUE goes to INVITE FRIEND.
+    if down:
+        code += b''.join(when(get('_currentframe') + push(n) + EQUALS, when(is_row(0), when(get('bsWas'), into)))
+                         for n in PAUSE_FRAMES)
+    return code
 
 PAUSE_FRAMES = (2, 48)      # the pause menu, with and without the DLC entries
 
-def on_pause_load():
-    return set_slot(COOP, 'Selectable', push(True)) + frame(COOP, 1) + geturl(URL, 'paused')
+HOST_ONLY = (1, 2)          # SAVE and LOAD: a player in a friend's game has neither
+
+def on_pause_load(rows):
+    """rows: {slot: (y of the entry, y of its click area)} as this screen has them.
+    Asks the mod whether this player is a guest (_root.bsGuest is "1"), and if so
+    takes SAVE and LOAD out and closes the gap; put back if it is no longer so."""
+    def arrange(guest):
+        code = b''
+        for i in HOST_ONLY:
+            code += set_slot(i, '_visible', push(not guest)) + set_slot(i, 'Selectable', push(not guest))
+            code += get('Slot_F2_%d' % i) + push('_y') + push(2000 if guest else rows[i][1]) + SETMEMBER
+        for i, (y, hit) in rows.items():
+            if i in HOST_ONLY or i == 0:
+                continue
+            up = [rows[2][n] - rows[0][n] if guest else 0 for n in (0, 1)]
+            if y is not None: code += set_slot(i, '_y', push(y - up[0]))
+            if hit is not None: code += get('Slot_F2_%d' % i) + push('_y') + push(hit - up[1]) + SETMEMBER
+        return code + put('bsWas', push(guest))
+    guest = get('bsGuest') + push('1') + EQUALS
+    return (set_slot(COOP, 'Selectable', push(True)) + frame(COOP, 1) + geturl(URL, 'paused')
+            + when(guest + NOT, when(get('bsWas'), arrange(False))) + when(guest, arrange(True)))
 
 def on_pause_choose():
     """INVITE FRIEND, in the pause menu's AcceptOrSelect: the mod opens Steam's popup."""
-    return when(is_row(COOP), geturl(URL, 'do invite') + push(Undefined) + RETURN)
+    done = push(Undefined) + RETURN
+    return (when(is_row(COOP), geturl(URL, 'do invite') + done)
+            + when(get('bsWas'), b''.join(when(is_row(i), done) for i in HOST_ONLY)))
 
 def poll_sprite(cid):
     """A clip that, every frame while a page is up, asks the mod for fresh text
     and writes the words."""
     code = b''.join(when(on_page(page), paint(page)) for page in PAGES)
-    code += when(on_page(0) + NOT, send('poll')) + b'\0'
+    code += send('poll') + obey() + b'\0'         # also with no page up: the friend may be waiting there
     one = struct.pack('<HI', 12 << 6 | 63, len(code)) + code + struct.pack('<H', 1 << 6)
     return struct.pack('<HH', cid, 2) + one + one + struct.pack('<H', 0)

@@ -3,10 +3,13 @@
 #include "friendtag.h"
 
 #include <windows.h>
+#include <cstdint>
 #include <string>
+#include <vector>
 
 bool OverlayStart(const wchar_t* iniPath);  // hooks the game's frame; safe to repeat
 void OverlayShowButton(bool show);          // true on the main menu, false in a level
+void OverlayShowVersion(bool show);         // the mod's version, bottom right of the main menu
 void OverlaySetStatus(const char* text);
 const char* OverlayTakeCommand();           // "host", "join", "invite", "leave" or null
 void OverlayOpen();                          // opens the panel on the next frame
@@ -36,5 +39,23 @@ struct JoinScreen {
     std::string title, line, note, button;
 };
 void OverlaySetJoin(const JoinScreen& screen);  // its button gives "cancel" or "dismiss"
+// The lobby, before the game starts. Its buttons give "invite", "newgame",
+// "continue", "loadgame" and "leavelobby".
+struct LobbyScreen {
+    bool show = false, host = false, friendIn = false;
+    bool saved = false;               // the host has a saved game
+    std::string me, friendName, password, line;
+    uint64_t meId = 0, friendId = 0;  // for their pictures
+};
+void OverlaySetLobby(const LobbyScreen& screen);
+// The friend list, over whatever else is up. Gives "invite:<id>", "steam" and "closefriends".
+struct FriendRow { uint64_t id; std::string name; int state; bool invited; };  // state: offline, away, online, in another game, in this one
+struct FriendsScreen { bool show = false; std::vector<FriendRow> rows; std::string note; };
+void OverlaySetFriends(const FriendsScreen& screen);
+void OverlaySetPicture(uint64_t id, int w, int h, std::vector<uint32_t> rgba);
+bool OverlayStyled();  // the game's pictures are there; without them neither can be shown
+void OverlayHoldKeys(bool on);  // key presses and clicks do not reach the game; call often, it lapses by itself
+bool OverlayKeyTried();         // one was tried since the hold began
+void OverlayPressKey();         // press one for the player
 void OverlayNotice(const char* text);           // a few seconds at the top of the screen
 bool OverlaySteamAwake();  // Steam's own overlay can be asked to open; any thread
