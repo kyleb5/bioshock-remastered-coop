@@ -2,6 +2,14 @@
 
 Both players need the same version.
 
+## 0.35
+
+- Parts that were only for testing are gone from the mod: the link between two copies on one PC, and a tool that listed the
+  game's objects in a file. Neither could be reached from outside, but antivirus programs may not have liked them.
+- The file's details now say what it is, its version and where it comes from.
+
+Works together with 0.30 to 0.34.
+
 ## 0.34
 
 - The mod is now a zip that you unpack into the game folder. It no longer changes any of the game's own files.
@@ -30,7 +38,7 @@ Both players need the same version.
 - After a failed load, the joining player's game does not save.
 - The words shown while you are being revived no longer cover the subtitles.
 
-0.30 to 0.34 were checked with two copies on one PC and by the automatic tests. Not yet played on two PCs.
+0.30 to 0.35 were checked with two copies on one PC and by the automatic tests. Not yet played on two PCs.
 
 ## 0.29
 

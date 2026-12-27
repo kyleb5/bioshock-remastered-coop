@@ -293,6 +293,7 @@ uint32_t FindPropertyOffsetField(const Names& names, const Objects& o, const std
 
 }  // namespace
 
+#ifdef BSCOOP_VIEWTEST
 bool DumpObjects(const wchar_t* outPath)
 {
     Names names;
@@ -336,6 +337,7 @@ bool DumpObjects(const wchar_t* outPath)
     Log("wrote %u objects", written);
     return true;
 }
+#endif
 
 // ---- live player ----------------------------------------------------------
 

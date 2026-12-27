@@ -1,7 +1,9 @@
 #include "coop.h"
 #include "session.h"
 #include "steamlink.h"
+#ifdef BSCOOP_VIEWTEST
 #include "locallink.h"
+#endif
 #include "world.h"
 #include "ghost.h"
 #include "menu.h"
@@ -25,7 +27,8 @@
 namespace {
 
 SteamLink g_link;
-// Testing two copies on one PC: BSCOOP_LOCAL=host or guest replaces Steam.
+#ifdef BSCOOP_VIEWTEST
+// Testing two copies on one PC: BSCOOP_LOCAL=host or guest replaces Steam. Not in what players get.
 LocalLink g_localLink;
 const std::string g_localRole = [] {
     char role[16] = {};
@@ -33,6 +36,10 @@ const std::string g_localRole = [] {
 }();
 const bool g_local = g_localRole == "host" || g_localRole == "guest";
 Link& g_wire = g_local ? static_cast<Link&>(g_localLink) : g_link;
+#else
+constexpr bool g_local = false;
+Link& g_wire = g_link;
+#endif
 Session g_session(g_wire);
 wchar_t g_ini[MAX_PATH];
 bool g_ready = false;
@@ -133,10 +140,12 @@ void SetTag(const PlayerState* s, const std::string& name, bool elsewhere = fals
 bool Ready()
 {
     if (g_ready) return true;
+#ifdef BSCOOP_VIEWTEST
     if (g_local) {
         g_localLink.Slow(GetPrivateProfileIntW(L"test", L"lag", 0, g_ini), GetPrivateProfileIntW(L"test", L"lost", 0, g_ini));
         return g_ready = g_localLink.Open(g_localRole == "host");
     }
+#endif
     SteamApi api = {};
     g_link.overlayAwake = OverlaySteamAwake;
     g_ready = LoadSteamApi(api) && g_link.Init(api);
@@ -1036,6 +1045,7 @@ bool CoopInit()
     }
     if (!Ready()) return false;  // a slow PC may not have Steam going yet
     done = true;
+#ifdef BSCOOP_VIEWTEST
     if (g_local) {
         Log("co-op: local test, as the %s", g_localRole.c_str());
         g_session.Start("local");
@@ -1045,6 +1055,7 @@ bool CoopInit()
         WorldTestMode(start);
         return true;
     }
+#endif
     g_session.Start(Password());
     // Steam starts a closed game with this when an invite is accepted.
     if (const wchar_t* arg = wcsstr(GetCommandLineW(), L"+connect_lobby ")) {
@@ -1192,10 +1203,12 @@ void CoopCommand(const char* what)
 void CoopTick()
 {
     if (!g_ready) return;
+#ifdef BSCOOP_VIEWTEST
     if (g_local && g_wire.IsHost()) {
         static bool asked = false;
         if (!asked && WorldMenuReady() && !g_testLobby) asked = true, WorldTestLoad();
     }
+#endif
     static PlayerState local;
     static ULONGLONG lastReport = 0;
     bool solo = g_testBody && !g_session.Connected() && g_wire.Active() && g_wire.IsHost() && !g_local;

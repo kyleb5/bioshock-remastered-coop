@@ -1,1 +1,25 @@
+#include "version.h"
 102 RCDATA "..\\out\\menu.patch"
+
+1 VERSIONINFO
+FILEVERSION BSCOOP_VERSION_NUMBERS
+PRODUCTVERSION BSCOOP_VERSION_NUMBERS
+FILEOS 0x40004
+FILETYPE 2
+{
+    BLOCK "StringFileInfo"
+    {
+        BLOCK "040904B0"
+        {
+            VALUE "CompanyName", L"Jyle and Sah"
+            VALUE "FileDescription", L"BioShock Remastered Co-op, an unofficial mod"
+            VALUE "FileVersion", BSCOOP_VERSION
+            VALUE "ProductName", L"BioShock Remastered Co-op"
+            VALUE "ProductVersion", BSCOOP_VERSION
+            VALUE "LegalCopyright", L"MIT License"
+            VALUE "OriginalFilename", L"dinput8.dll"
+            VALUE "Comments", L"https://github.com/kyleb5/bioshock-remastered-coop"
+        }
+    }
+    BLOCK "VarFileInfo" { VALUE "Translation", 0x409, 1200 }
+}

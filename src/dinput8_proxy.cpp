@@ -28,12 +28,14 @@ static bool BesideDll(const wchar_t* file, wchar_t (&path)[MAX_PATH])
     return slash && !wcscpy_s(slash + 1, MAX_PATH - (slash + 1 - path), file);
 }
 
+#ifdef BSCOOP_VIEWTEST
 // Test hook: the stand-in program calls this instead of pressing the hotkey.
-extern "C" BOOL BsDumpNow()
+extern "C" __declspec(dllexport) BOOL BsDumpNow()
 {
     wchar_t path[MAX_PATH];
     return BesideDll(L"bscoop-objects.txt", path) && DumpObjects(path);
 }
+#endif
 
 // Logs the player once a second, only when something changed; for players, once per level.
 extern "C" BOOL BsTrackNow()
@@ -132,11 +134,15 @@ void Log(const char* fmt, ...)
         if (!strstr(line, " is at ")) OverlaySetStatus(line);
     }
     wchar_t path[MAX_PATH];
+    const wchar_t* file = L"bscoop.log";
+#ifdef BSCOOP_VIEWTEST
     static const bool guest = [] {  // two copies on one PC keep separate logs
         char role[16] = {};
         return GetEnvironmentVariableA("BSCOOP_LOCAL", role, sizeof role) && strcmp(role, "guest") == 0;
     }();
-    if (!BesideDll(guest ? L"bscoop-guest.log" : L"bscoop.log", path)) return;
+    if (guest) file = L"bscoop-guest.log";
+#endif
+    if (!BesideDll(file, path)) return;
 
     va_list args;
     va_start(args, fmt);
@@ -159,7 +165,7 @@ void Log(const char* fmt, ...)
         // A new log each time the game starts. The one before it stays: it is the one that
         // matters after a crash.
         wchar_t before[MAX_PATH];
-        if (BesideDll(guest ? L"bscoop-guest-last.log" : L"bscoop-last.log", before)) MoveFileExW(path, before, MOVEFILE_REPLACE_EXISTING);
+        if (BesideDll(L"bscoop-last.log", before)) MoveFileExW(path, before, MOVEFILE_REPLACE_EXISTING);
 #endif
     }
     FILE* f = _wfsopen(path, L"a", _SH_DENYNO);

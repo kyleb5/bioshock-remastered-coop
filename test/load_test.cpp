@@ -115,9 +115,6 @@ int main()
     if (di) di->Release();
 
     BuildFakeEngine();
-    auto dump = reinterpret_cast<BOOL (*)()>(GetProcAddress(dll, "BsDumpNow"));
-    bool dumped = dump && dump();
-    printf("dump: %s\n", dumped ? "ok" : "failed");
     auto track = reinterpret_cast<BOOL (*)()>(GetProcAddress(dll, "BsTrackNow"));
     printf("track: %s\n", track && track() ? "ok" : "failed");
     HMODULE steam = LoadLibraryW(L".\\fake\\steam_api.dll");
@@ -142,6 +139,7 @@ int main()
     WritePrivateProfileStringW(L"start", L"tries", L"0", L".\\bscoop.ini");
     LogNames names;
     names.Home("C:\\Users\\somebody"), names.Friend("Ann"), names.Friend("a");
+    check(!GetProcAddress(dll, "BsDumpNow") && !GetModuleHandleW(L"ws2_32.dll"), "the testing parts are not for players");
     check(names.Clean("saves are in c:\\users\\Somebody\\Documents") == "saves are in %USERPROFILE%\\Documents", "no account name in the log");
     check(names.Clean("co-op: Ann joined; Annex, a banana") == "co-op: friend joined; Annex, friend banana", "nor a friend's");
     return SUCCEEDED(hr) && di && !bad ? 0 : 1;
