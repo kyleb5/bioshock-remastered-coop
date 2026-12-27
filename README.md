@@ -24,6 +24,12 @@ One player hosts from the main menu, the other joins with a password or a Steam 
 - **Pausing** only stops the world when both of you pause.
 - **The joining player's own saves are never written to.**
 
+## Screenshots
+
+![The co-op lobby, with the host and a friend who is ready](docs/images/lobby.jpg)
+
+*The co-op lobby. The host picks how to start, and both players go in together.* [More screenshots](docs/screenshots.md)
+
 ## Quick start
 
 1. Both players own BioShock Remastered on Steam and [install the same version](docs/installing.md) of the mod.
@@ -50,6 +56,7 @@ One player hosts from the main menu, the other joins with a password or a Steam 
 
 - [Installing, updating and removing](docs/installing.md)
 - [Playing](docs/playing.md): hosting, joining, what is shared, going down, saves
+- [Screenshots](docs/screenshots.md)
 - [Troubleshooting](docs/troubleshooting.md): error codes, and how to report a bug
 - [Known problems](docs/known-problems.md)
 - [Changes](CHANGELOG.md)

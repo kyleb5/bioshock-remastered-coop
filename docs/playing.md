@@ -9,6 +9,8 @@
 3. Choose **INVITE A FRIEND** and pick a Steam friend, or tell them the password shown in the lobby.
 4. When they are in, choose **NEW GAME**, **CONTINUE** or **LOAD GAME**.
 
+![The co-op lobby, seen by the joining player](images/lobby.jpg)
+
 You can also start alone. A friend can join while you are playing, and appears next to you. In the pause menu,
 **INVITE FRIEND** invites someone later.
 
