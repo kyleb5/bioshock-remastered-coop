@@ -62,6 +62,9 @@ One player hosts from the main menu, the other joins with a password or a Steam 
 
 **Can we play different versions of the mod?** No, the games refuse to connect.
 
+**Can we use other mods too?** Best not, except ones that only change looks or sound. See
+[Using other mods](docs/installing.md#using-other-mods).
+
 ## Documentation
 
 **For players**

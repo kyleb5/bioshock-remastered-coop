@@ -41,7 +41,20 @@ Everything is inside the BioShock Remastered folder.
 | `ContentBaked\pc\FlashMovies\pausePC.swf` | the game's menu file, with the co-op entries added |
 | `ContentBaked\pc\FlashMovies\pausePC.swf.bscoop-original` | your untouched menu file |
 
-If another mod already uses `dinput8.dll`, the installer sets it aside as `dinput8.dll.before-bscoop` and puts it back
-when you remove this one. The two cannot run together.
-
 If Steam verifies or updates the game, the CO-OP entry can disappear. Run the installer again.
+
+## Using other mods
+
+Best played without other mods, except ones that only change looks or sound. No other mod has been tested with this one.
+
+| Kind of mod | With co-op |
+|---|---|
+| Textures, ReShade, sound | Probably fine, and you do not both need the same ones. New textures for splicers can make your friend's face look wrong. |
+| Menu mods that change `pausePC.swf` | Do not work. The installer only accepts the game's original menu file. |
+| Mods that load through `dinput8.dll` | Do not work. The installer sets the other file aside as `dinput8.dll.before-bscoop` and puts it back when you remove this mod. |
+| Gameplay: enemies, weapons, plasmids, difficulty, levels, randomizers | Avoid them. |
+
+Each player's game runs its own full copy of the level. If the two copies differ, enemies can be missing, doors can lock one
+of you out, and the game can crash. The same gameplay mod on both PCs might work, but do not count on it.
+
+The mod checks that you both have the same co-op version. It does **not** check for other mods, so it gives no warning.
