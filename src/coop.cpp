@@ -367,6 +367,7 @@ void ShareFrame(float seconds)
         DownedFrame(seconds, g_inSight);
         StoryFrame();
         ThingsFrame();
+        CarryFrame(seconds);
         FindsFrame();
         BagFrame();
         TravelFrame();
@@ -1224,6 +1225,7 @@ void CoopTick()
         DownedPrepare(shared, shared ? at->location : nullptr, shared ? at->rotation : nullptr, shared ? at->life : 0,
                       shared && at->paused && local.paused);
         ThingsPrepare(shared, g_wire.IsHost());
+        CarryPrepare(shared);
         FindsPrepare(shared);
         StoryPrepare(shared, shared ? at->location : nullptr, shared ? at->rotation[1] : 0);
         static int said = -1;
@@ -1288,13 +1290,14 @@ void CoopTick()
 
     if (inLevel) TravelPrepare(g_session.Connected() && (g_wire.IsHost() ? g_session.HasFriendState() : g_join.phase == JoinFlow::Joined && WorldIsHosts()), g_wire.IsHost());
     std::vector<uint8_t> note;
-    while (g_session.TakeNote(note)) LobbyHear(note, g_join.phase) || TravelHear(now, note, inLevel ? local.path : "") || FoesHear(now, note) || StoryHear(now, note) || ThingsHear(note) || FindsHear(note);
+    while (g_session.TakeNote(note)) LobbyHear(note, g_join.phase) || TravelHear(now, note, inLevel ? local.path : "") || FoesHear(now, note) || StoryHear(now, note) || ThingsHear(note) || CarryHear(note) || FindsHear(note);
     if (g_session.Connected()) {
         static const NoteSender send = [](const std::vector<uint8_t>& m, bool reliable) { return g_session.SendNote(m, reliable); };
         TravelTalk();
         FoesTalk(now, send);
         StoryTalk(send);
         ThingsTalk(send);
+        CarryTalk(send);
         FindsTalk(send);
     }
 

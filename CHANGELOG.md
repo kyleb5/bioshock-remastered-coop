@@ -2,6 +2,11 @@
 
 Both players need the same version.
 
+## 0.17
+
+- Objects held and thrown with Telekinesis move the same in the friend's game.
+- The same for bombs that enemies throw and a player catches. Not yet confirmed in the game.
+
 ## 0.16
 
 - Whoever pulls the lever to another level takes both players along.

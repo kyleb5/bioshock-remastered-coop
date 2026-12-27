@@ -15,6 +15,7 @@ by name, and draws its own signs with Direct3D 11. The players are connected thr
 | `story` | starts story scripts in both games once, and keeps ways open until both players are through |
 | `things` | doors, breakable things and things that can be moved |
 | `travel` | takes both players to another level |
+| `carry` | what a player holds and throws with Telekinesis |
 | `finds` | diaries, plasmids, hacked machines and safes |
 | `downed` | going down, being helped up, watching the friend |
 | `bag`, `loot` | what the joining player carries, and their own loot |

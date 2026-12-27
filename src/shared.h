@@ -23,6 +23,18 @@ void ThingsBeforeSave();
 void ThingsTalk(const NoteSender& send);
 bool ThingsHear(const std::vector<uint8_t>& note);
 
+uint64_t ThingsIdOf(uint32_t object);                 // a loose thing's, the same in both games; 0 if it is not one; game thread
+uint32_t ThingsObject(uint64_t id);
+void ThingsCarried(uint64_t id, const float at[3]);   // the friend has it there: nothing to tell them about
+
+// What a player holds with Telekinesis; the threads as with the enemies.
+void CarryPrepare(bool together);
+void CarryFrame(float seconds);
+void CarryTalk(const NoteSender& send);
+bool CarryHear(const std::vector<uint8_t>& note);
+void CarryBomb(uint64_t tag, uint32_t object);        // a bomb both games have in the air; game thread
+uint64_t CarryWants();                                // one the friend holds that is not here; 0 for none; game thread
+
 // A player out of health waits for the friend instead of dying; see downed.h.
 void DownedPrepare(bool present, const float at[3], const int turn[3], uint8_t life, bool stopped);
 void DownedFrame(float seconds, bool inSight);  // inSight: nothing between the player and the friend

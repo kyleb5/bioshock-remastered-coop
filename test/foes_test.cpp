@@ -1,5 +1,6 @@
 // Two games sharing enemies over a lossy line, without a game.
 #include "../src/foes.h"
+#include "../src/carry.h"
 #include "../src/things.h"
 #include <cstdio>
 #include <cstdlib>
@@ -394,6 +395,32 @@ int main()
         b.Step(0);
         Check(b.Step(1) == 1, "after it is out, the next one counts again");
         Check(a.Take(1 | 2) == 2, "only what is not there yet is brought about");
+    }
+    {   // held with Telekinesis
+        const float at[3] = {1, 2, 3}, way[3] = {4, 5, 6}, other[3] = {4, 5, 7};
+        Check(BombTag(9, at, way) == BombTag(9, at, way) && BombTag(9, at, way) != BombTag(9, at, other) && BombTag(9, at, way) != BombTag(8, at, way), "a bomb has one name in both games");
+        CarryHand hand;
+        uint64_t t = 1000;
+        Check(!hand.Step(0, false, false, t), "an empty hand says nothing");
+        Check(hand.Step(5, false, true, t) == Carried::kHeld && hand.Id() == 5, "a catch is told at once");
+        int told = 0;
+        for (int i = 0; i < 60; ++i, t += 16) told += hand.Step(5, true, true, t) == Carried::kHeld;
+        Check(told > 10 && told < 18, "then where it is, some fifteen times a second");
+        int loose = 0, more = 0;
+        for (int i = 0; i < 60; ++i, t += 16) { const uint8_t s = hand.Step(0, true, true, t); loose += s == Carried::kLoose, more += s && s != Carried::kLoose; }
+        Check(loose == 1 && !more, "a throw is told once");
+        Check(hand.Step(0, false, true, t) == Carried::kGone && hand.Id() == 5 && !hand.Step(0, false, true, t + 16), "and where it went off, once");
+        hand.Step(6, true, false, t), hand.Step(0, true, false, t += 16), hand.Step(0, true, false, t += 16);
+        for (int i = 0; i < 5; ++i) hand.Step(0, true, false, t += 16);
+        Check(!hand.Step(0, false, false, t), "a thing that breaks later is not a bomb");
+        hand.Step(7, true, true, t);
+        Check(hand.Step(8, true, true, t += 16) == Carried::kLoose && hand.Id() == 7 && hand.Step(8, true, true, t += 16) == Carried::kHeld && hand.Id() == 8, "from one to the next, the first is let go");
+        Carried c = {5, Carried::kLoose, {1, 2, 3}, {4, 5, 6}, 1, 1, 2, 3, 4};
+        Check(Sound(c), "a sensible word is taken");
+        c.way[1] = NAN;
+        Check(!Sound(c), "one without sense is not");
+        c.way[1] = 0, c.state = 9;
+        Check(!Sound(c), "nor one of a kind not known");
     }
     {   // bombs: what the placing game throws is what flies
         ThrowBook t;

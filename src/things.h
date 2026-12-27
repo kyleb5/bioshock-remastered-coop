@@ -65,6 +65,12 @@ public:
         moving_ = false;
         return true;
     }
+    // It is in the friend's hand, or has just left it.
+    void Carry(const float at[3], uint64_t now)
+    {
+        known_ = true, moving_ = false, placedAt_ = now;
+        Set(agreed_, at), Set(last_, at);
+    }
 
 private:
     static constexpr float kFar = 40;

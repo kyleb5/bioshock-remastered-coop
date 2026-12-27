@@ -318,6 +318,29 @@ void ThingsFrame()
     Loose(now);
 }
 
+uint64_t ThingsIdOf(uint32_t object)
+{
+    std::lock_guard<std::mutex> hold(g_lock);
+    auto it = g_things.find(object);
+    return it != g_things.end() && it->second.moves && !it->second.dead && Still(object, it->second) ? it->second.id : 0;
+}
+
+uint32_t ThingsObject(uint64_t id)
+{
+    std::lock_guard<std::mutex> hold(g_lock);
+    auto it = g_byId.find(id);
+    if (it == g_byId.end()) return 0;
+    const Thing& t = g_things[it->second];
+    return t.moves && !t.dead && Still(it->second, t) ? it->second : 0;
+}
+
+void ThingsCarried(uint64_t id, const float at[3])
+{
+    std::lock_guard<std::mutex> hold(g_lock);
+    auto it = g_byId.find(id);
+    if (it != g_byId.end()) g_things[it->second].rest.Carry(at, GetTickCount64());
+}
+
 // A save must not have a door held open for a friend in it.
 void ThingsBeforeSave()
 {

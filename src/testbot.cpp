@@ -24,6 +24,8 @@ void TestBody(const char* what, const char* arg, int n);
 
 std::atomic<uint32_t> g_testFrame{0}, g_testRecord{0};
 
+extern bool g_testBodyFault;  // ghost.cpp
+
 namespace {
 
 HWND g_mine = nullptr;
@@ -305,6 +307,8 @@ void Do(char* line)
         std::string all;
         for (size_t i = 1; i < w.size(); ++i) all += (i > 1 ? " " : "") + std::string(w[i]);
         WorldTestExec(all.c_str());
+    } else if (!strcmp(w[0], "bodyfault")) {
+        g_testBodyFault = true;
     } else if (!strcmp(w[0], "load")) {
         WorldTestLoad();
     } else Log("bot: unknown line %s", w[0]);

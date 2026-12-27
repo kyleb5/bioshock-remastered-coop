@@ -828,6 +828,12 @@ void Sweep()
     }
 }
 
+#ifdef BSCOOP_VIEWTEST
+}  // namespace
+bool g_testBodyFault = false;  // the test bot asks for a fault, to see the body come back
+namespace {
+#endif
+
 // Runs on the thread that ticks the game, between two of its frame steps.
 void CarryOut(float seconds)
 {
@@ -842,6 +848,9 @@ void CarryOut(float seconds)
     // the level may have changed since the request was made
     if (r.want && (!PlayerNow(me) || PlayerObject() != r.player)) return;
     __try {
+#ifdef BSCOOP_VIEWTEST
+        if (g_testBodyFault && g_body) g_testBodyFault = false, RaiseException(EXCEPTION_ACCESS_VIOLATION, 0, 0, nullptr);
+#endif
         Act(r, seconds > 0 && seconds < 0.25f ? seconds : 0.0f);
         PlaceHead();
     } __except (Fault(GetExceptionInformation(), "moving")) {

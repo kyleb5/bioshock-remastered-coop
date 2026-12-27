@@ -2,6 +2,7 @@
 #include "shared.h"
 #include "dumper.h"
 #include "foes.h"
+#include "carry.h"
 #include "script.h"
 #include "world.h"
 
@@ -383,17 +384,17 @@ FoeBomb Like(uint32_t bomb)
 }
 
 // Throws one the thrower of this game does not throw.
-bool Make(const FoeThrow& t)
+uint32_t Make(const FoeThrow& t)
 {
     char cls[64], ammoIs[64], factoryIs[64];
     memcpy(cls, t.bomb.cls, 64), memcpy(ammoIs, t.bomb.ammo, 64), memcpy(factoryIs, t.bomb.factory, 64);
     cls[63] = ammoIs[63] = factoryIs[63] = 0;
-    for (const char* name : {cls, ammoIs, factoryIs}) if (strncmp(name, "Shock", 5)) return false;
+    for (const char* name : {cls, ammoIs, factoryIs}) if (strncmp(name, "Shock", 5)) return 0;
     uint32_t foe = 0;
     for (auto& w : g_who) if (w.second.id == t.foe && w.second.throws) foe = w.first;
-    for (const Field& f : g_b) if (!f.at) return false;
+    for (const Field& f : g_b) if (!f.at) return 0;
     const uint32_t kind = FindObject("Class", cls), ammoKind = FindObject("Class", ammoIs), factory = FindObject("Class", factoryIs);
-    if (!foe || !kind || !ammoKind || !factory || !strstr(cls, "Projectile")) return false;
+    if (!foe || !kind || !ammoKind || !factory || !strstr(cls, "Projectile")) return 0;
     static uint32_t ammo = 0, ammoIndex = 0;
     if (!ammo || ObjectAt(ammoIndex) != ammo || ClassOf(ammo) != ammoKind) {
         ammo = 0;
@@ -406,30 +407,48 @@ bool Make(const FoeThrow& t)
             PathText(o, path, sizeof path);
             if (!_strnicmp(path, map, strlen(map))) ammo = o, ammoIndex = i;
         }
-        if (!ammo) return false;
+        if (!ammo) return 0;
     }
     const size_t before = g_bombs.size();
     const int level[3] = {};
     uint32_t made[64] = {};
-    if (!ScriptCall(PlayerObject(), g_call[kSpawn], Code().Object(kind).Op(kNothing).Op(kNothing).Vector(t.at).Rotator(level).Bool(true), made) || !made[0]) return false;
+    if (!ScriptCall(PlayerObject(), g_call[kSpawn], Code().Object(kind).Op(kNothing).Op(kNothing).Vector(t.at).Rotator(level).Bool(true), made) || !made[0]) return 0;
     if (g_bombs.size() > before) g_bombs.resize(before);  // the mod's own, not one to hold back
     const uint32_t o = made[0];
-    if (ClassOf(o) != kind || !IsKind(o, "ExplosiveProjectile")) return false;
+    if (ClassOf(o) != kind || !IsKind(o, "ExplosiveProjectile")) return 0;
     auto put = [&](int field, uint32_t v) { *reinterpret_cast<uint32_t*>(static_cast<uintptr_t>(o + g_b[field].at)) = v; };
     auto putF = [&](int field, float v) { *reinterpret_cast<float*>(static_cast<uintptr_t>(o + g_b[field].at)) = v; };
     put(kAmmo, ammo), put(kFactory, factory), put(kDamager, foe), put(kWhen, t.bomb.when & 3), put(kFuse, t.bomb.fuse & 1);
     putF(kAfter, t.bomb.after), putF(kOuter, t.bomb.outer), putF(kInner, t.bomb.inner), putF(kLasts, t.bomb.lasts), putF(kNear, t.bomb.near_);
     ScriptCall(o, g_call[kSetSpeed], Code().Vector(t.way));
-    return true;
+    return o;
+}
+
+// The last ones thrown, for the friend may still catch one that is gone here.
+std::deque<FoeThrow> g_flown;
+void Flies(const FoeThrow& t, uint32_t object)
+{
+    CarryBomb(BombTag(t.foe, t.at, t.way), object);
+    g_flown.push_back(t);
+    if (g_flown.size() > 20) g_flown.pop_front();
 }
 
 void Bombs(uint64_t now)
 {
     static const float kStill[3] = {};
+    if (const uint64_t tag = CarryWants())
+        for (size_t i = 0; i < g_flown.size(); ++i) {
+            if (BombTag(g_flown[i].foe, g_flown[i].at, g_flown[i].way) != tag) continue;
+            const uint32_t o = g_flown[i].bomb.cls[0] ? Make(g_flown[i]) : 0;
+            if (o) CarryBomb(tag, o);
+            Log("foes: a bomb your friend caught, gone here, %s", o ? "made again" : "could not be made again");
+            break;
+        }
     for (const ThrowBook::Go& go : g_throws.Step(now)) {
         if (!go.bomb) {
             if (!go.as.bomb.cls[0]) continue;
-            const bool made = Make(go.as);
+            const uint32_t made = Make(go.as);
+            if (made) Flies(go.as, made);
             Log("foes: a bomb only your friend's game threw, %s, from %.0f %.0f %.0f", made ? "made here" : "could not be made", go.as.at[0], go.as.at[1], go.as.at[2]);
             continue;
         }
@@ -438,7 +457,7 @@ void Bombs(uint64_t now)
             if (b.object != go.bomb || !b.held) continue;
             g_bombs.erase(g_bombs.begin() + i);
             if (!Still(b)) break;
-            if (go.fly) Fly(b, go.as.at, go.as.way);
+            if (go.fly) Fly(b, go.as.at, go.as.way), Flies(go.as, b.object);
             else ScriptCall(b.object, g_call[kDestroy], Code());
             Log(go.fly ? "foes: a bomb flies as in your friend's game, from %.0f %.0f %.0f" : "foes: a bomb your friend's game did not throw, taken away at %.0f %.0f %.0f",
                 go.fly ? go.as.at[0] : b.at[0], go.fly ? go.as.at[1] : b.at[1], go.fly ? go.as.at[2] : b.at[2]);
@@ -468,6 +487,7 @@ void Bombs(uint64_t now)
         }
         FoeThrow t = {b.foe, {b.at[0], b.at[1], b.at[2]}, {b.way[0], b.way[1], b.way[2]}, Like(b.object)};
         g_thrown.push_back(t);
+        Flies(t, b.object);
         Log("foes: number %d throws a bomb from %.0f %.0f %.0f", w->second.suffix, b.at[0], b.at[1], b.at[2]);
         g_bombs.erase(g_bombs.begin() + i);
     }
@@ -480,6 +500,7 @@ void BombsGo()
     g_bombs.clear();
     g_throws = ThrowBook();
     g_thrown.clear();
+    g_flown.clear();
 }
 
 // Little Sisters. The first list is the game thread's alone: a choice is seen while
