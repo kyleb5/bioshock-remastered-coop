@@ -9,7 +9,7 @@
 ## Install
 
 1. Close BioShock.
-2. Unzip the download. You get a folder called `Build`.
+2. Download the zip from [Releases](https://github.com/kyleb5/bioshock-remastered-coop/releases/latest) and unzip it. You get a folder called `Build`.
 3. In your Steam library, right-click BioShock Remastered, then **Manage > Browse local files**. A folder opens.
 4. Drag the `Build` folder from the download into that folder. If Windows asks about replacing files, say yes.
 5. Start BioShock from Steam. **CO-OP** is on the main menu, under LOAD GAME.

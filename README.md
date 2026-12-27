@@ -44,7 +44,7 @@ One player hosts from the main menu, the other joins with a password or a Steam 
 ## Quick start
 
 1. Both players own BioShock Remastered on Steam and [install the same version](docs/installing.md) of the mod.
-   The download will be on Nexus Mods. You can also [build it yourself](docs/building.md).
+   Download it from [Releases](https://github.com/kyleb5/bioshock-remastered-coop/releases/latest), or [build it yourself](docs/building.md).
 2. One player chooses **CO-OP > START CO-OP** on the main menu. The co-op lobby opens and shows the
    password, which can be changed there.
 3. The other accepts the Steam invite, or chooses **CO-OP > JOIN CO-OP** and types the password.
