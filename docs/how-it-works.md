@@ -14,6 +14,7 @@ by name, and draws its own signs with Direct3D 11. The players are connected thr
 | `foes` | pairs up the enemies of the two games; places, health, deaths, alarms and hacked robots |
 | `story` | starts story scripts in both games once, and keeps ways open until both players are through |
 | `things` | doors, breakable things and things that can be moved |
+| `travel` | takes both players to another level |
 | `finds` | diaries, plasmids, hacked machines and safes |
 | `downed` | going down, being helped up, watching the friend |
 | `bag`, `loot` | what the joining player carries, and their own loot |

@@ -27,6 +27,8 @@ uint64_t g_toldAt = 0;
 LifeBook g_book;               // the game's thread only, like the rest
 bool g_fell = false;           // since the last frame
 bool g_topUp = false;          // hit while still protected
+Shelter g_shelter;
+float g_giveBack = 0;          // hit while a screen was open: the health to have again
 std::atomic<uint8_t> g_life{0};
 std::atomic<bool> g_guard{false}, g_back{false};
 std::atomic<float> g_helpFor{0};  // seconds the use key has been held over the friend
@@ -66,8 +68,12 @@ void __cdecl HealthChanged(uint32_t pawn)
 {
     if (!g_guard || pawn != g_forPlayer || pawn != PlayerObject()) return;
     float& health = Number(pawn, kHealth);
+    const float kept = g_shelter.After(health, GetTickCount64());
     if (g_book.state != LifeBook::Up) {
         health = 1;
+    } else if (kept != health) {
+        health = kept;
+        g_giveBack = g_shelter.Whole();
     } else if (g_book.safe > 0) {  // just got up: hits do not count yet
         float least = Number(pawn, kMaxHealth) * 0.5f;
         if (health < least) health = least - 1, g_topUp = true;  // the rest through the game, for its bar
@@ -346,6 +352,8 @@ void DownedFrame(float seconds, bool inSight)
         g_forPlayer = player;
         g_book = LifeBook();
         g_fell = g_topUp = false;
+        g_giveBack = 0;
+        g_shelter.Forget();
         g_life = 0;
         g_eyeSet = false;
         g_view = FloorView();
@@ -377,6 +385,12 @@ void DownedFrame(float seconds, bool inSight)
         g_book.Step(seconds, present, 0, false);  // the protection after getting up runs out
         g_life = 0;
         if (g_topUp) g_topUp = false, Heal(player);
+        if (g_giveBack > 0) {
+            const float more = g_giveBack - Number(player, kHealth);
+            g_giveBack = 0;
+            if (more > 0) ScriptCall(player, g_calls[3], Code().Float(more).Bool(false));
+        }
+        if (g_shelter.Frame(present && !stopped && PauseWanted(), Number(player, kHealth), GetTickCount64())) Log("down: a screen is open, nothing hurts meanwhile");
         CameraBorrow(nullptr, nullptr);
         Lie(player, me, seconds);
         return;

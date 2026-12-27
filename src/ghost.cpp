@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstring>
 #include <mutex>
+#include <string>
 
 #ifdef BSCOOP_VIEWTEST
 #include <cstdio>
@@ -275,7 +276,7 @@ struct Request {
     int stills[kStills] = {-1, -1, -1};
     int grips[kGrips] = {-1, -1, -1};
     GhostModel model = {}, hypo = {}, kit = {};
-    uint32_t flash = 0;
+    uint32_t flash = 0, cast[2] = {};  // the muzzle flash; at the hand and at the target of the plasmid held
     bool want = false, inside = false;
     PlayerState at = {};
     uint32_t player = 0, cls = 0, mesh = 0;
@@ -315,7 +316,7 @@ constexpr float kMiddle = 82.0f, kRaise = kMiddle - kStandingHeight;
 uint32_t g_arm = 0, g_armIndex = 0, g_armClass = 0, g_armModel = 0;
 int g_grip = -1;
 struct Spark { uint32_t object, index, cls; uint64_t until; float at[3], step[3]; };
-Spark g_sparks[12];
+Spark g_sparks[20];
 
 void PutAway(const GhostEngine& e)
 {
@@ -412,9 +413,34 @@ void InLevel(rig::V p, float out[3])
     out[2] = g_at[2] - kMiddle + p.z;
 }
 
-// Lightning from the left hand, where the body's throw ends.
-void Cast(const Request& r)
+// The game's own effects for each plasmid, in the order of kPlasmids: in the hand, and where it lands.
+const struct { const char *hand, *there; } kCasts[] = {
+    {"", ""}, {"ElectricBurst_Smaller", "HitSpang_ElectroBolt"}, {"IncinerateSnap", "IncinerateStart"}, {"TK_Burst", ""},
+    {"CryoShardMuzzleFX", "CryoShardImpact_Gen"}, {"InsectSpawn", ""}, {"EnrageImpact", "EnrageImpact"}, {"DecoyForm", "DecoyForm"},
+    {"BeaconImpact", "BeaconImpact"}, {"SpringBoard_Set", "SpringBoard_Set"}, {"AirBlastParticle", "AirBlastHit"}, {"FriendImpact", "FriendImpact"}};
+static_assert(sizeof kCasts / sizeof *kCasts == kPlasmidKinds, "one for each plasmid");
+
+// How far it is open along a look, up to `most`: the nearest wall, floor or door.
+float Reach(uint32_t body, int trace, const float from[3], const float way[3], float most)
 {
+    float open = 0, shut = most;
+    for (int i = 0; i < 9; ++i) {
+        const float away = i ? (open + shut) / 2 : most;
+        float to[3];
+        for (int k = 0; k < 3; ++k) to[k] = from[k] + way[k] * away;
+        uint32_t clear[64] = {};
+        if (trace < 0 || (ScriptCall(body, trace, Code().Vector(to).Vector(from), clear) && clear[0])) open = away;
+        else shut = away;
+        if (open == most) break;
+    }
+    return open;
+}
+
+// What leaves the left hand, where the body's throw ends.
+void Cast(const GhostEngine& e, const Request& r)
+{
+    float from[3], way[3];
+    {
     constexpr float kTurn = 6.2831853f / 65536.0f;
     float pitch = static_cast<int16_t>(r.at.rotation[0]) * kTurn, yaw = static_cast<int16_t>(r.at.rotation[1]) * kTurn;
     std::lock_guard<std::mutex> hold(g_shotLock);
@@ -424,7 +450,18 @@ void Cast(const Request& r)
     s.from[0] += s.way[0] * 55 + std::sin(yaw) * 10;
     s.from[1] += s.way[1] * 55 - std::cos(yaw) * 10;
     s.from[2] += s.way[2] * 55 + 4;
-    s.at = Ticks();
+    s.at = r.at.plasmid == 1 ? Ticks() : 0;  // only one of them is lightning
+    memcpy(from, s.from, sizeof from), memcpy(way, s.way, sizeof way);
+    }
+    const int aim[3] = {r.at.rotation[0], r.at.rotation[1], 0};
+    Launch(e, r.cast[0], r.player, from, aim, 0, 900);
+    if (r.cast[1]) {
+        const float away = Reach(g_body, r.trace, from, way, 3000);
+        const float there[3] = {from[0] + way[0] * (away - 12), from[1] + way[1] * (away - 12), from[2] + way[2] * (away - 12)};
+        const int back[3] = {-aim[0], aim[1] + 32768, 0};
+        if (away > 40 && away < 2999) Launch(e, r.cast[1], r.player, there, back, 0, 1500);
+    }
+    Log("body: plasmid %d cast, effects %s and %s", r.at.plasmid, r.cast[0] ? "shown" : "not here", r.cast[1] ? "shown" : "none");
 }
 
 // Puts what the friend holds into the body's hand.
@@ -473,7 +510,7 @@ void ShowAction(const GhostEngine& e, const Request& r)
     if (g_actionSeen == s.actionCount) return;
     g_actionSeen = s.actionCount;
     if (s.action == kShoot) Fire(e, r);
-    if (s.action == kPlasmid) Cast(r);
+    if (s.action == kPlasmid) Cast(e, r);
 }
 
 // A body that has just been dressed: something has to play on it.
@@ -580,6 +617,35 @@ void Draw(const GhostEngine& e, uint32_t actor, int how)
     Run(e.setDrawType, actor, draw, result);
 }
 
+// The weapon and the effects are apart from the body: when the game stumbles over one
+// of those, it rests a little and the body walks on.
+bool g_sweepAgain = false;  // something may have been left standing; see Sweep
+enum Extra { kInHand, kFromHand, kSparks, kExtras };
+ULONGLONG g_restUntil[kExtras];
+int ExtraFault(EXCEPTION_POINTERS* p, Extra which)
+{
+    static const char* const kWhat[] = {"the weapon in the hand", "a shot or plasmid", "an effect in the air"};
+    static int faults[kExtras];
+    const int n = ++faults[which];
+    const uint32_t at = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(p->ExceptionRecord->ExceptionAddress)),
+                   game = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr)));
+    if (n <= 40) Log("body: the game faulted (0x%08lX) at %08X, or game+%X, over %s; the body goes on", p->ExceptionRecord->ExceptionCode, at, at - game, kWhat[which]);
+    g_restUntil[which] = GetTickCount64() + (n < 20 ? 2000 : 60000);
+    if (which == kInHand) g_arm = g_armModel = 0, g_grip = -1, g_sweepAgain = true;
+    if (which != kInHand) for (Spark& k : g_sparks) k = Spark();
+    return EXCEPTION_EXECUTE_HANDLER;
+}
+void Apart(Extra which, const GhostEngine& e, const Request& r, float seconds, ULONGLONG now)
+{
+    if (now < g_restUntil[which]) return;
+    __try {
+        if (which == kInHand) Hold(e, r);
+        else if (which == kFromHand) ShowAction(e, r);
+        else MoveSparks(e, seconds, now);
+    } __except (ExtraFault(GetExceptionInformation(), which)) {
+    }
+}
+
 void Act(const Request& r, float seconds)
 {
     static GhostEngine engine;
@@ -607,7 +673,7 @@ void Act(const Request& r, float seconds)
         g_retryAt = 0;
         Log("body: now %s", r.at.suit ? "in the suit" : "without the suit");
     }
-    MoveSparks(engine, seconds, now);
+    Apart(kSparks, engine, r, seconds, now);
     if (!g_body && g_armModel) PutAway(engine);
     if (!r.want) {
         if (g_body) {
@@ -664,13 +730,13 @@ void Act(const Request& r, float seconds)
                                 g_at[2] + kMiddle * (up - 1) + laid.raise};
         GhostMove(engine, g_body, there, turn);
         Animate(r, seconds);
-        Hold(engine, r);
+        Apart(kInHand, engine, r, seconds, now);
         if (r.inside != g_unseen || (g_unseen && g_arm != g_unseenArm)) {
             g_unseen = r.inside, g_unseenArm = g_arm;
             Draw(engine, g_body, g_unseen ? 0 : 2);  // DT_None, DT_Mesh
             if (g_arm) Draw(engine, g_arm, g_unseen ? 0 : r.model.still ? 8 : 2);  // DT_StaticMesh
         }
-        ShowAction(engine, r);
+        Apart(kFromHand, engine, r, seconds, now);
         return;
     }
     if (now < g_retryAt) return;
@@ -710,6 +776,22 @@ void PlaceHead()
     InLevel({top.x * low, top.y * low, top.z + (g_skeleton.InSuit() ? 52 : 37) - 6 * low}, g_head);
 }
 
+// Something went wrong in the game while the body was being moved. It is made anew a
+// little later, and Sweep takes the one left standing; only given up when that goes on.
+int g_faults = 0;
+int Fault(EXCEPTION_POINTERS* p, const char* when)
+{
+    const uintptr_t at = reinterpret_cast<uintptr_t>(p->ExceptionRecord->ExceptionAddress), game = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+    g_broken = ++g_faults >= 25;
+    Log("body: the game faulted (0x%08lX) at %08X, or game+%X, %s, holding %d at %d, after action %d; %s", p->ExceptionRecord->ExceptionCode, static_cast<uint32_t>(at),
+        static_cast<uint32_t>(at - game), when, g_motion.prop, g_grip, g_actionSeen, g_broken ? "turned off until restart" : "made anew");
+    g_body = g_arm = g_armModel = 0;
+    for (Spark& s : g_sparks) s = Spark();
+    g_retryAt = GetTickCount64() + 2000;
+    g_sweepAgain = true;
+    return EXCEPTION_EXECUTE_HANDLER;
+}
+
 // Older versions of the mod could leave a friend's body or weapon behind in a level
 // the game had stored. Only three levels have such an object of their own.
 void Sweep()
@@ -718,11 +800,12 @@ void Sweep()
     static ULONGLONG since = 0;
     PlayerState me = {};
     const uint32_t player = PlayerObject();
-    if (!player || player == sweptFor || !PlayerNow(me)) return;
+    if (!player || (player == sweptFor && !g_sweepAgain) || !PlayerNow(me)) return;
     const ULONGLONG now = GetTickCount64();
     if (player != seen) seen = player, since = now;
     if (now - since < 700) return;
     sweptFor = player;
+    g_sweepAgain = false;
     static GhostEngine engine;
     static const bool known = engine.Load(reinterpret_cast<uint8_t*>(GetModuleHandleW(nullptr)));
     const uint32_t cls = FindObject("Class", "Engine.SkeletalDecoration");
@@ -761,11 +844,8 @@ void CarryOut(float seconds)
     __try {
         Act(r, seconds > 0 && seconds < 0.25f ? seconds : 0.0f);
         PlaceHead();
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        g_broken = true;  // never try again this run
-        g_body = 0;
+    } __except (Fault(GetExceptionInformation(), "moving")) {
         g_headShown = false;
-        Log("body: the game faulted (0x%08lX); turned off until restart", GetExceptionCode());
     }
 }
 
@@ -782,7 +862,7 @@ void __fastcall TickThenBody(void* engine, void*, float seconds)
     if (!said) Log("body: running after the game's frame step");
     said = true;
     g_gameThread = GetCurrentThreadId();
-    if (!g_broken) {
+    if (!g_broken || g_sweepAgain) {
         __try {
             Sweep();
         } __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -822,9 +902,7 @@ void GhostStepOut()
     gone.player = g_player;
     __try {
         Act(gone, 0);
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        g_broken = true;
-        Log("body: the game faulted (0x%08lX) before a save; turned off until restart", GetExceptionCode());
+    } __except (Fault(GetExceptionInformation(), "before a save")) {
     }
 }
 bool GhostShown() { return Alive(); }
@@ -906,6 +984,14 @@ void GhostRequest(bool want, const PlayerState* at, bool inside)
         r.inside = inside;
         r.model = model;
         r.flash = flash;
+        static uint32_t cast[2] = {}, castFor = 0;
+        static int castOf = -1;
+        if (at->plasmid != castOf || castFor != r.player) {
+            castOf = at->plasmid, castFor = r.player;
+            const char* const names[] = {castOf < kPlasmidKinds ? kCasts[castOf].hand : "", castOf < kPlasmidKinds ? kCasts[castOf].there : ""};
+            for (int i = 0; i < 2; ++i) cast[i] = *names[i] ? FindObject("Class", (std::string("FXClass.") + names[i]).c_str()) : 0;
+        }
+        memcpy(r.cast, cast, sizeof cast);
         memcpy(r.grips, grips, sizeof grips);
         r.at = *at;
         r.cls = cls;

@@ -33,6 +33,31 @@ int main()
     on.map = "1-Medical", on.weapons.push_back("ShockGame.MachineGun");
     Check(SameStory(b, on) && !SameStory(on, b), "forward in the story, not back");
 
+    {   // the friend finds more weapons than the host has
+        Bag kept = b, host2 = b;
+        kept.map = host2.map = "1-Medical";
+        host2.weapons = {"ShockGame.Wrench", "ShockGame.Pistol", "ShockGame.MachineGun"};
+        kept.weapons = {"ShockGame.Wrench", "ShockGame.Pistol", "ShockGame.MachineGun", "ShockGame.Shotgun", "ShockGame.Crossbow", "ShockGame.ChemicalThrower"};
+        kept.hostWeapons = host2.weapons;
+        kept.reach = 20;
+        Bag again;
+        Check(ReadBag(WriteBag(kept), again) && again.hostWeapons == kept.hostWeapons && again.reach == 20, "what the host had is written down, too");
+        Check(SameStory(kept, host2), "more weapons than the host: still the same game");
+        Check(!SameStory(kept, start), "the host started again: not the same");
+        kept.map = "2-Fisheries";
+        Check(SameStory(kept, host2), "the host went back a level: still the same game");
+        host2.weapons.pop_back();
+        Check(!SameStory(kept, host2), "an older save of the host: not");
+        kept.hostWeapons.clear();
+        host2.map = "2-Fisheries";
+        host2.weapons = {"ShockGame.Wrench", "ShockGame.Pistol", "ShockGame.Shotgun"};
+        Check(SameStory(kept, host2), "a file from before, further on in the story");
+        Bag now;
+        now.map = "1-Medical";
+        Remember(kept, now);
+        Check(now.reach == 20 && Reach(now) == 20 && BetterFile({true, Reach(now), 9}, {true, 20, 8}), "back in an earlier level: the newer things count");
+    }
+
     // Upgrades, research and what is equipped.
     Bag full = b;
     full.progress = true, full.combatSlots = 3, full.slots[0] = 9;

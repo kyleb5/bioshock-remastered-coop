@@ -1,5 +1,6 @@
 // Two games running the same scripts, without a game.
 #include "../src/story.h"
+#include "../src/travel.h"
 #include <cstdio>
 
 static int failures = 0;
@@ -84,6 +85,11 @@ int main()
     Check(pockets.Both(key, 0, 5100) == 1 && pockets.Both(key, 0, 16000) == 0, "handed over: counts a moment longer");
     pockets.Theirs(wire, 3, 1000);
     Check(pockets.Both(wire, 1, 1001) == 3, "wire: whoever has more");
+    Check(TravelMap("2-Fisheries#FromSubBayPS?quiet?TRAVEL") == "2-Fisheries" && TravelMap("1-medical") == "1-medical", "a way to another level is understood");
+    Check(TravelMap("").empty() && TravelMap("?Restart").empty() && TravelMap("127.0.0.1/x").empty() && TravelMap("9-Else").empty() &&
+          TravelMap("2-Fish eries").empty() && TravelMap("..\\1-Medical").empty() && TravelMap("1-Medical#" + std::string(200, 'a')).empty(), "anything else is not");
+    Check(TravelIsIn("1-Medical", "1-medical.ShockPlayer") && !TravelIsIn("1-Medical", "1-MedicalTwo.X") && !TravelIsIn("", "x") && !TravelIsIn("2-Fisheries", ""), "whether that is where somebody is");
+    Check(!strcmp(TravelPlace("4-recreation"), "Fort Frolic") && !strcmp(TravelPlace("7-BossFight"), "the next level"), "its name for the player");
     printf("%d failures\n", failures);
     return failures != 0;
 }

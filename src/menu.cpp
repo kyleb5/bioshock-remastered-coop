@@ -74,6 +74,7 @@ void Page(void* movie, const char* args)
         Log("menu: the game loaded the CO-OP menu");
     } else if (strcmp(args, "paused") == 0) {
         SetText(movie, "_root.bsGuest", g_guest ? "1" : "0");  // the screen arranges itself by it next
+        SetText(movie, "_root.bsMate", g_mate ? "1" : "0");
     }
 }
 

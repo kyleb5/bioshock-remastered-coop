@@ -17,7 +17,7 @@ enum { kLabel, kFlags, kLevel, kOn, kFields };
 Field g_f[kFields] = {{"Actor", "Label", 0}, {"Script", "enabled", 0}, {"Actor", "XLevel", 0}, {"Script", "scriptMessageClass", 0}};
 constexpr uint32_t kEnabled = 1, kExecuting = 4;
 
-struct Part { uint64_t id; bool personal, scene; uint8_t item; Cause cause; int pool; uint32_t give; std::string message; };
+struct Part { uint64_t id; bool personal, scene; uint8_t item; Cause cause; int pool; uint32_t give; std::string message; bool together; };
 struct Waiting { uint64_t id, until; std::string why; };
 
 std::mutex g_lock;
@@ -385,16 +385,29 @@ void __fastcall OnInterpret(void* self, void*, void* frame, void* result)
     }
     DownedMove(function, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(self)));
     if (DownedUse(function)) return;
+    if (function && TravelBegins(function, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(self)), static_cast<uint32_t*>(frame)[4])) return;
+    FoesBegins(function, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(self)), static_cast<uint32_t*>(frame)[4]);
     if (function && function == g_keypadHacked) KeypadHacked(static_cast<uint32_t>(reinterpret_cast<uintptr_t>(self)));
     if (function && function == g_child) {
         // Whatever a script runs belongs to whoever set that one off.
         const uint32_t script = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(self)), locals = static_cast<uint32_t*>(frame)[4];
+        // Some scenes start when a voice has finished, which each game times for itself:
+        // whoever is there first starts it for both.
+        bool together = false, tell = false;
+        {
+            std::lock_guard<std::mutex> hold(g_lock);
+            auto it = g_scripts.find(script);
+            together = it != g_scripts.end() && it->second.together;
+        }
+        if (together && !MayStart(script, tell)) return;
+        const uint32_t queued = tell ? QueueLength(script) : 0;
         auto parent = g_rootOf.find(Get(locals + 4));
         if (parent != g_rootOf.end()) { const uint32_t root = parent->second; g_rootOf[script] = root; }
         else g_rootOf.erase(script);
         ++g_inChild;
         g_interpret(self, frame, result);
         --g_inChild;
+        if (tell) Told(script, queued);
         return;
     }
     if (function && LeaveOpen(function, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(self)))) return;
@@ -510,7 +523,8 @@ void StoryPrepare(bool together, const float kinAt[3], int kinYaw)
                 if (item >= 0) pool[item] = o;
             }
             if (of != kind) {
-                if (IsKind(o, "BlockingVolume") && Get(o + g_f[kLevel].at) == Get(player + g_f[kLevel].at)) volumes.insert(Get(o + g_f[kLabel].at));
+                // Rubble and the like can be put in the way too.
+                if ((IsKind(o, "BlockingVolume") || IsKind(o, "StaticMeshActor")) && Get(o + g_f[kLevel].at) == Get(player + g_f[kLevel].at)) volumes.insert(Get(o + g_f[kLabel].at));
                 continue;
             }
             if (Get(o + g_f[kLevel].at) != Get(player + g_f[kLevel].at)) continue;  // left over from an earlier load
@@ -531,7 +545,7 @@ void StoryPrepare(bool together, const float kinAt[3], int kinYaw)
                 if (give) FullName(give, cls, sizeof cls);
                 own = StoryItemOf(cls);
             }
-            scripts[o] = {id, Personal(on, label), false, item, CauseOf(on), own, own < 0 ? 0 : give, on};
+            scripts[o] = {id, Personal(on, label), false, item, CauseOf(on), own, own < 0 ? 0 : give, on, !_stricmp(label, "TheaterFight_AtlasVO")};
             g_byLabel[Get(o + g_f[kLabel].at)].push_back(o);
             byId[id] = o;
         }

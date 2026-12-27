@@ -219,6 +219,14 @@ PAUSE_FRAMES = (2, 48)      # the pause menu, with and without the DLC entries
 
 HOST_ONLY = (1, 2)          # SAVE and LOAD: a player in a friend's game has neither
 
+def mate():
+    """The added entry's words, from the mod: INVITE FRIEND, or GO TO FRIEND with one there."""
+    # Compared, never taken as true or false: the game counts any word as false.
+    # The pause menu's lettering is one clip deeper than the main menu's.
+    def words(text):
+        return b''.join(slot(COOP) + push(box) + GETMEMBER + push('bsT') + GETMEMBER + push('text', text) + SETMEMBER for box in BOXES)
+    return b''.join(when(get('bsMate') + push(n) + EQUALS, words(text)) for n, text in (('1', 'GO TO FRIEND'), ('0', 'INVITE FRIEND')))
+
 def on_pause_load(rows):
     """rows: {slot: (y of the entry, y of its click area)} as this screen has them.
     Asks the mod whether this player is a guest (_root.bsGuest is "1"), and if so
@@ -237,6 +245,7 @@ def on_pause_load(rows):
         return code + put('bsWas', push(guest))
     guest = get('bsGuest') + push('1') + EQUALS
     return (set_slot(COOP, 'Selectable', push(True)) + frame(COOP, 1) + geturl(URL, 'paused')
+            + mate()
             + when(guest + NOT, when(get('bsWas'), arrange(False))) + when(guest, arrange(True)))
 
 def on_pause_choose():
@@ -245,10 +254,13 @@ def on_pause_choose():
     return (when(is_row(COOP), geturl(URL, 'do invite') + done)
             + when(get('bsWas'), b''.join(when(is_row(i), done) for i in HOST_ONLY)))
 
+def every_frame(cid, code):
+    code += b'\0'
+    one = struct.pack('<HI', 12 << 6 | 63, len(code)) + code + struct.pack('<H', 1 << 6)
+    return struct.pack('<HH', cid, 2) + one + one + struct.pack('<H', 0)
+
 def poll_sprite(cid):
     """A clip that, every frame while a page is up, asks the mod for fresh text
     and writes the words."""
     code = b''.join(when(on_page(page), paint(page)) for page in PAGES)
-    code += send('poll') + obey() + b'\0'         # also with no page up: the friend may be waiting there
-    one = struct.pack('<HI', 12 << 6 | 63, len(code)) + code + struct.pack('<H', 1 << 6)
-    return struct.pack('<HH', cid, 2) + one + one + struct.pack('<H', 0)
+    return every_frame(cid, code + send('poll') + obey())  # also with no page up: the friend may be waiting there

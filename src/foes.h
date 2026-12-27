@@ -26,6 +26,7 @@ struct Foe {                    // as it is in this game, this frame
     bool acting = false;        // part of a scene that plays out by itself in each game
     bool hacked = false;        // a machine on the players' side
     bool off = false;           // such a bot, switched off with the use key
+    bool throws = false;        // a bomb thrower: faces the same way in both games
     uint8_t states = 0;         // on fire, frozen, enraged, shocked: one bit each
 };
 
@@ -83,6 +84,128 @@ inline bool SameKindOfFoe(uint64_t a, uint64_t b)
     const int64_t apart = static_cast<int64_t>((a - b) * back);
     return apart > -100000 && apart < 100000;
 }
+
+// Bombs. Both games have the thrower throw, each at its own player and in its own
+// time. What the game that places him throws counts: a bomb thrown in the other one is
+// held back until it is told of a throw, then flies like that one, or goes unused. When
+// the thrower does not throw here at all (he sees nobody), the bomb is made.
+struct FoeBomb { uint32_t when, fuse; float after, outer, inner, lasts, near_; char cls[64], ammo[64], factory[64]; };
+struct FoeThrow { uint64_t foe; float at[3], way[3]; FoeBomb bomb; };
+class ThrowBook {
+public:
+    struct Go { uint32_t bomb; bool fly; FoeThrow as; };  // bomb 0: make one
+    void Heard(const FoeThrow& t, uint64_t now)
+    {
+        for (float v : t.at) if (!std::isfinite(v) || std::fabs(v) > 1e6f) return;
+        for (float v : t.way) if (!std::isfinite(v) || std::fabs(v) > 2e4f) return;
+        const float size[] = {t.bomb.after, t.bomb.outer, t.bomb.inner, t.bomb.lasts, t.bomb.near_};
+        for (float v : size) if (!std::isfinite(v) || v < 0 || v > 5000) return;
+        if (told_.size() < 20) told_.push_back({t, now});
+    }
+    void Mine(uint32_t bomb, uint64_t foe, uint64_t now) { if (held_.size() < 20) held_.push_back({bomb, foe, now}); }
+    std::vector<Go> Step(uint64_t now)
+    {
+        std::vector<Go> out;
+        while (!made_.empty() && now - made_.front().at > kWait) made_.pop_front();
+        for (auto h = held_.begin(); h != held_.end();) {
+            auto t = told_.begin();
+            while (t != told_.end() && t->what.foe != h->foe) ++t;
+            if (t != told_.end()) out.push_back({h->bomb, true, t->what}), told_.erase(t);
+            else if (now - h->at > kWait) out.push_back({h->bomb, false, {}});
+            else {
+                auto m = made_.begin();
+                while (m != made_.end() && m->what.foe != h->foe) ++m;
+                if (m == made_.end()) { ++h; continue; }
+                out.push_back({h->bomb, false, {}});  // too late: that one is in the air already
+                made_.erase(m);
+            }
+            h = held_.erase(h);
+        }
+        while (!told_.empty() && now - told_.front().at > kAlone) {
+            out.push_back({0, true, told_.front().what});
+            made_.push_back({told_.front().what, now});
+            told_.pop_front();
+        }
+        return out;
+    }
+
+private:
+    static constexpr uint64_t kWait = 1500, kAlone = 250;
+    struct Told { FoeThrow what; uint64_t at; };
+    struct Held { uint32_t bomb; uint64_t foe, at; };
+    std::deque<Told> told_, made_;
+    std::deque<Held> held_;
+};
+
+// A Little Sister. Whoever chooses first, harvest or rescue, chooses for both: the other
+// game does the same to its own one, so that both players get their ADAM.
+#pragma pack(push, 1)
+struct SisterChoice { uint64_t sister; float at[3]; uint8_t harvest; };
+#pragma pack(pop)
+struct Sister { uint32_t object; uint64_t id; float at[3]; bool ready, open; };  // ready: may be chosen now; open: nobody has yet
+class SisterBook {
+public:
+    static constexpr float kNear = 1500;  // from here the player sees it happen
+    enum Do { kNothing, kPlay, kSettle };  // settle: done at once, without the scene
+    struct Now { bool paused, able; float at[3]; };  // able: up, and with free hands
+    struct Go { Do what = kNothing; uint32_t object = 0; bool harvest = false; };
+
+    // This player chose.
+    void Mine(uint64_t id, const float at[3], uint64_t now) { Note(id, at, now); }
+    // The friend chose. False if there is nothing to do about it.
+    bool Heard(const SisterChoice& c, uint64_t now)
+    {
+        for (float v : c.at) if (!std::isfinite(v) || std::fabs(v) > 1e6f) return false;
+        if (c.harvest > 1 || waiting_.size() > 8) return false;
+        // Chosen here already, or both chose in the same moment: each keeps their own.
+        for (const Done& d : done_) if (d.id == c.sister || (now - d.when < 15000 && Apart(d.at, c.at) < 800)) return false;
+        waiting_.push_back({c, now});
+        return true;
+    }
+    bool Waiting() const { return !waiting_.empty(); }
+    Go Step(const std::vector<Sister>& here, const Now& me, uint64_t now)
+    {
+        Go go;
+        if (waiting_.empty()) return go;
+        Wait& w = waiting_.front();
+        if (last_ && me.paused) w.since += now - last_;  // a menu is open: that time does not count
+        last_ = now;
+        if (me.paused) return go;
+        const uint64_t waited = now - w.since;
+        const Sister* pick = nullptr;
+        for (const Sister& s : here) if (s.id == w.what.sister && s.open && (s.ready || waited > 8000)) pick = &s;
+        if (!pick) {  // the two games may number them differently
+            float best = 2000;
+            for (const Sister& s : here) {
+                const float d = Apart(s.at, w.what.at);
+                if (s.ready && s.open && d < best && (waited > 1000 || d < 300)) best = d, pick = &s;
+            }
+        }
+        if (!pick) {
+            if (waited > 20000) waiting_.pop_front(), last_ = 0;
+            return go;
+        }
+        const bool near_ = Apart(pick->at, me.at) < kNear;
+        if (near_ && !me.able && waited < 12000) return go;
+        go.what = near_ && me.able ? kPlay : kSettle;
+        go.object = pick->object;
+        go.harvest = w.what.harvest != 0;
+        Note(pick->id, pick->at, now);
+        if (pick->id != w.what.sister) Note(w.what.sister, w.what.at, now);
+        waiting_.pop_front();
+        last_ = 0;
+        return go;
+    }
+
+private:
+    struct Done { uint64_t id; float at[3]; uint64_t when; };
+    struct Wait { SisterChoice what; uint64_t since; };
+    static float Apart(const float a[3], const float b[3]) { return std::sqrt((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2])); }
+    void Note(uint64_t id, const float at[3], uint64_t now) { done_.push_back({id, {at[0], at[1], at[2]}, now}); }
+    std::vector<Done> done_;
+    std::deque<Wait> waiting_;
+    uint64_t last_ = 0;
+};
 
 class FoeBook {
 public:
@@ -226,6 +349,7 @@ public:
                 o.turned = part == 1.0f || !f.angry;
                 o.yaw = o.turned ? e.report.yaw : f.yaw;
             }
+            if (f.throws && there) o.turned = true, o.yaw = e.report.yaw;
         }
         return o;
     }

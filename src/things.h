@@ -14,6 +14,27 @@ inline bool Sound(const Placed& p)
     return true;
 }
 
+// On fire, frozen, shocked: one bit each. Told when it begins, not when it has burned out.
+class Alight {
+public:
+    uint8_t Step(uint8_t now)  // each look at it; what began here since the last
+    {
+        const uint8_t news = known_ ? now & ~on_ : 0;
+        known_ = true, on_ = now;
+        return news;
+    }
+    uint8_t Take(uint8_t theirs)  // what began in the friend's game; what to bring about here
+    {
+        const uint8_t fresh = theirs & ~on_;
+        known_ = true, on_ |= theirs;
+        return fresh;
+    }
+
+private:
+    bool known_ = false;
+    uint8_t on_ = 0;
+};
+
 class Resting {
 public:
     // Each look at where it is. True once it lies still, away from where both games last had it.

@@ -121,6 +121,8 @@ int main(int argc, char** argv)
     std::vector<unsigned> panel = Frame();
     Check(panel[360 * 1280 + 640] != plain[360 * 1280 + 640], "clicking it opens the panel");
 
+    BYTE noKeys[256] = {};
+    SetKeyboardState(noKeys);  // Caps Lock may be on
     click("password");
     for (char c : {'F', 'I', 'S', 'H', '4', '2'}) SendMessageW(window, WM_KEYDOWN, c, 0x00000001);
     SendMessageW(window, WM_KEYDOWN, VK_BACK, 1);

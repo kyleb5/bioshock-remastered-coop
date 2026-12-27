@@ -11,11 +11,13 @@ using NoteSender = std::function<bool(const std::vector<uint8_t>& note, bool rel
 void FoesPrepare(bool together, bool host, const float friendAt[3]);
 void FoesFrame(float seconds);
 void FoesBeforeSave();
+void FoesBegins(uint32_t function, uint32_t self, uint32_t locals);  // game thread, as each script function starts
 void FoesTalk(uint64_t now, const NoteSender& send);
 bool FoesHear(uint64_t now, const std::vector<uint8_t>& note);  // false if it is not about them
 
 // Doors, breakable things and loose things; the threads as with the enemies.
 void ThingsPrepare(bool together, bool host);
+bool ThingsDoorBetween(const float a[3], const float b[3]);  // a shut one; game thread
 void ThingsFrame();
 void ThingsBeforeSave();
 void ThingsTalk(const NoteSender& send);
@@ -35,7 +37,8 @@ bool DownedBack();                                         // once: this player 
 
 // What a friend carries in the host's game, kept for the next time; see bag.h.
 void BagFolder(const wchar_t* folder);
-void BagArrived(bool fresh = false);  // fresh: a new game, so nothing from before comes back. Otherwise just loaded the host's world, with the host's things in it
+void BagSoon();  // write down what is carried right now rather than in a few seconds
+void BagArrived(bool fresh = false, bool sameTrip = false);  // sameTrip: came here from another level together.  // fresh: a new game, so nothing from before comes back. Otherwise just loaded the host's world, with the host's things in it
 const char* BagPrepare(uint64_t now, bool inside, uint64_t host, const char* level);  // something to tell the player, or null
 void BagFrame();
 
@@ -52,6 +55,9 @@ bool FindsHear(const std::vector<uint8_t>& note);
 bool FindsCall(uint32_t function, uint32_t self, uint32_t locals);  // game thread, as each script function starts; true: skip it
 
 uint32_t FindNumbered(const char* cls, const char* path, int suffix);  // the object of that class and name in this game, or 0; slow
+
+// Every way to another level goes through one script function; game thread. True: skip it, the host takes both.
+bool TravelBegins(uint32_t function, uint32_t level, uint32_t locals);
 
 // The level's scripts: doors, quests, scenes, whatever a player sets off.
 void StoryPrepare(bool together, const float friendAt[3], int friendYaw);

@@ -34,6 +34,8 @@ struct Bag {
     std::string equipped[kTracks][kTrackSlots];
     std::string inHand;                       // the plasmid chosen, class path
     std::set<uint64_t> emptied;               // bodies and boxes, see loot.cpp
+    std::vector<std::string> hostWeapons;     // what the host had when this friend last came in; none in older files
+    int reach = -1;                           // the furthest level been to with these things, see StoryOrder
 
     int SlotsOf(int track) const  // from 0; older files only have the last kind within the sum
     {
@@ -64,6 +66,8 @@ inline std::string WriteBag(const Bag& b)
                 if (!b.equipped[t][i].empty()) s += "equip " + std::to_string(t) + " " + std::to_string(i) + " " + b.equipped[t][i] + "\n";
         if (!b.inHand.empty()) s += "inhand " + b.inHand + "\n";
     }
+    for (auto& w : b.hostWeapons) s += "hostweapon " + w + "\n";
+    if (b.reach >= 0) s += "reach " + std::to_string(b.reach) + "\n";
     for (uint64_t e : b.emptied) snprintf(line, sizeof line, "emptied %016llX\n", static_cast<unsigned long long>(e)), s += line;
     return s + "end\n";
 }
@@ -101,6 +105,8 @@ inline bool ReadBag(const std::string& text, Bag& b)
             b.items[rest.substr(name + 1)] = n;
         }
         else if (what == "emptied") b.emptied.insert(strtoull(rest.c_str(), nullptr, 16));
+        else if (what == "hostweapon") b.hostWeapons.push_back(rest);
+        else if (what == "reach") b.reach = atoi(rest.c_str());
         else if (what == "combatslots") b.combatSlots = atoi(rest.c_str());
         else if (what == "progress") b.progress = true;
         else if (what == "upgrade") b.upgrades.insert(rest);
@@ -122,11 +128,20 @@ inline bool ReadBag(const std::string& text, Bag& b)
     return false;
 }
 
+// How far into the story a level is: "1-Welcome" comes before "1-Medical".
+inline int StoryOrder(const std::string& map)
+{
+    if (map.empty() || map[0] < '0' || map[0] > '9') return -1;
+    return atoi(map.c_str()) * 10 + (map == "1-Medical" ? 1 : 0);
+}
+
 // Things used up stay in the list with 0, so that they do not come back.
 inline void Remember(const Bag& before, Bag& now)
 {
     for (auto& i : before.items) now.items.emplace(i.first, 0);
     now.emptied.insert(before.emptied.begin(), before.emptied.end());
+    now.hostWeapons = before.hostWeapons;
+    now.reach = (std::max)(before.reach, StoryOrder(now.map));
     // The upgrades of a gun that is not carried just now come back with it.
     if (now.progress)
         for (auto& u : before.upgrades)
@@ -182,21 +197,18 @@ inline bool OlderPlasmid(const std::string& a, const std::string& b)
     return va < vb && _stricmp(na.c_str(), nb.c_str()) == 0;
 }
 
-// How far into the story a level is: "1-Welcome" comes before "1-Medical".
-inline int StoryOrder(const std::string& map)
-{
-    if (map.empty() || map[0] < '0' || map[0] > '9') return -1;
-    return atoi(map.c_str()) * 10 + (map == "1-Medical" ? 1 : 0);
-}
+inline int Reach(const Bag& b) { return (std::max)(b.reach, StoryOrder(b.map)); }
 
-// Whether what was kept belongs to the playthrough being joined. A host who
-// has started again is further back and has fewer weapons.
+// Whether what was kept belongs to the playthrough being joined. A host who has
+// started again no longer has the weapons they had. What the friend found is no
+// sign of anything: they may well have weapons the host never picked up.
 inline bool SameStory(const Bag& kept, const Bag& host)
 {
-    if (StoryOrder(host.map) < StoryOrder(kept.map)) return false;
+    const bool known = !kept.hostWeapons.empty(), back = StoryOrder(host.map) < StoryOrder(kept.map);
     int missing = 0;
-    for (auto& w : kept.weapons) missing += !host.Has(w);
-    return missing <= 1;
+    for (auto& w : known ? kept.hostWeapons : kept.weapons) missing += !host.Has(w);
+    if (back) return known && !missing && kept.hostWeapons.size() >= 3;  // the host has gone back for something
+    return missing <= (known || StoryOrder(host.map) < 20 ? 1 : 3);
 }
 
 // Which of two kept files to go by: one from after the last new game started

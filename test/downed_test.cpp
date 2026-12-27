@@ -67,6 +67,21 @@ int main()
       { Eyes e; e.b.Fall(); e.Go(0.3f); e.Go(0.02f, false, false); float at = e.v.low; e.Go(0.1f); Check(e.v.low <= at && at > 0 && e.jump < 0.08f, "up again in the middle of falling: no jump");
         e.b.safe = 0; e.b.Fall(); e.Go(2); Check(e.v.low == 1 && e.jump < 0.08f, "and down again from there"); }
       { Eyes e; e.b.Fall(); e.Go(41); Check(e.b.state == LifeBook::Watching && e.v.low == 0 && e.v.haze == 0, "watching the friend: a clear, level view"); } }
+    {   // a screen is open while the friend plays on
+        Shelter a;
+        a.Frame(false, 80, 1000);
+        Check(a.After(30, 1001) == 30, "no screen: a hit counts");
+        Check(a.Frame(true, 80, 1016) && !a.Frame(true, 80, 1032), "a screen opens, once");
+        Check(a.After(30, 1040) == 79 && a.After(-500, 1040) == 79 && a.Whole() == 80, "nothing hurts then, however hard");
+        a.Frame(true, 150, 1048);
+        Check(a.After(20, 1050) == 149, "healing in the menu counts");
+        a.Frame(false, 150, 1064);
+        Check(a.After(20, 2500) == 149 && a.After(20, 2600) == 20, "and a moment longer, then hits count again");
+        a.Frame(true, 1, 3000);
+        Check(a.After(-9, 3001) == 1, "also with hardly any health left");
+        a.Forget();
+        Check(a.After(5, 3002) == 5, "not in another level");
+    }
     printf("%d failures\n", failures);
     return failures != 0;
 }

@@ -4,6 +4,7 @@
 #include "dumper.h"
 #include "script.h"
 
+#include <atomic>
 #include <cmath>
 #include <mutex>
 
@@ -79,7 +80,8 @@ std::wstring g_folder;         // the mod's own thread from here on
 Bag g_kept;
 std::vector<std::string> g_absent;  // bonuses this level cannot give; they stay in the file for the next one
 std::string g_written;
-bool g_arrived = false, g_newGame = false;
+bool g_arrived = false, g_newGame = false, g_sameTrip = false;
+std::atomic<bool> g_soon{false};
 
 template <class T> T& At(uint32_t object, uint32_t at) { return *reinterpret_cast<T*>(static_cast<uintptr_t>(object + at)); }
 
@@ -146,7 +148,7 @@ bool Load(uint64_t host, const Bag& now, Bag& best)
         }
         if (!SameStory(b, now)) continue;
         const uint64_t written = Number(f.ftLastWriteTime);
-        BagFile file = {marked && written >= Number(mark.ftLastWriteTime), StoryOrder(b.map), written};
+        BagFile file = {marked && written >= Number(mark.ftLastWriteTime), Reach(b), written};
         if (found && !BetterFile(file, chosen)) continue;
         best = b, chosen = file, found = true;
     } while (FindNextFileW(all, &f));
@@ -471,7 +473,8 @@ void OrderProgress(const Bag& kept, const Bag& now, Orders& o)
 }  // namespace
 
 void BagFolder(const wchar_t* folder) { g_folder = folder; }
-void BagArrived(bool fresh) { g_newGame = fresh, g_arrived = true; }
+void BagArrived(bool fresh, bool sameTrip) { g_newGame = fresh, g_sameTrip = sameTrip, g_arrived = true; }
+void BagSoon() { g_soon = true; }
 
 const char* BagPrepare(uint64_t now, bool inside, uint64_t host, const char* level)
 {
@@ -497,6 +500,7 @@ const char* BagPrepare(uint64_t now, bool inside, uint64_t host, const char* lev
         memcpy(g_calls, calls, sizeof g_calls);
         g_forPlayer = player;
         g_look = g_seen = g_do = false;
+        g_soon = false;
     }
     if (!ready) return nullptr;
     Bag bag;
@@ -504,11 +508,11 @@ const char* BagPrepare(uint64_t now, bool inside, uint64_t host, const char* lev
         std::lock_guard<std::mutex> hold(g_lock);
         if (g_do) return nullptr;  // being handed over
         if (!g_seen) {
-            if (!g_look && now >= next) g_look = true;
+            if (!g_look && (now >= next || g_soon.exchange(false))) g_look = true;
             return nullptr;
         }
         g_seen = false;
-        next = now + 10000;
+        next = now + 4000;
         bag = g_now;
         char path[128];
         for (uint32_t c : g_weapons) if (PathText(c, path, sizeof path), !bag.Has(path)) bag.weapons.push_back(path);
@@ -532,18 +536,27 @@ const char* BagPrepare(uint64_t now, bool inside, uint64_t host, const char* lev
     if (g_arrived) {
         g_arrived = false;
         Bag kept;
+        // Straight from another level of the same game: what was carried a moment ago, also
+        // when that level is further on in the story than this one.
+        const Bag live = g_sameTrip && !g_newGame ? g_kept : Bag();
         g_kept = Bag();
+        const std::vector<std::string> hosts = bag.weapons;  // the world is the host's, and so far this is, too
         g_absent.clear();
         g_written.clear();
         if (g_newGame) MarkNewGame(host);
-        const bool known = !g_newGame && Load(host, bag, kept);
+        const bool trip = !live.map.empty();
+        const bool known = !g_newGame && (trip ? (kept = live, true) : Load(host, bag, kept));
         LootArrived(kept.emptied);
         if (!known) {
             Log("bag: nothing kept for this part of this friend's game; starting with what they carry");
+            g_kept.hostWeapons = hosts;
+            const std::wstring old = File(host, bag.map);  // of another playthrough, it seems: set aside, not lost
+            if (CopyFileW(old.c_str(), (old + L".before").c_str(), FALSE)) Log("bag: what was kept in this level before is set aside");
         } else {
             Orders o;
             o.want = kept;
             g_kept = kept;
+            g_kept.hostWeapons = hosts;
             for (auto& w : kept.weapons)
                 if (!bag.Has(w) && w.size() < 100) o.weapons.push_back(w);
             for (auto& c : BagChanges(kept, bag)) {
@@ -568,7 +581,7 @@ const char* BagPrepare(uint64_t now, bool inside, uint64_t host, const char* lev
             g_do = true;
             g_tries = 0;
             next = now + 3000;
-            return "You have your own things from last time.";
+            return trip ? nullptr : "You have your own things from last time.";
         }
     }
     LootEmptied(bag.emptied);

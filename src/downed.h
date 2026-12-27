@@ -134,3 +134,35 @@ private:
     bool down_ = false;
     float from_ = 0, t_ = 0;
 };
+
+// ---- a screen is open ----
+
+// A menu, a training film or a hacking game would stop the world for one player. With
+// the friend playing on it does not, so nothing may hurt whoever is looking at one,
+// nor in the moment after, when they do not see yet what is coming.
+class Shelter {
+public:
+    static constexpr uint64_t kAfter = 1500;
+    // Once a frame, with the health of a player who is up. True: say so in the log.
+    bool Frame(bool screen, float health, uint64_t now)
+    {
+        const bool begins = screen && !Covers(now);
+        if (screen) until_ = now + kAfter;
+        health_ = health;
+        return begins;
+    }
+    void Forget() { until_ = 0, health_ = 0; }
+    bool Covers(uint64_t now) const { return now < until_; }
+    // What is left of the health after a hit. The last point is given back through the
+    // game, so that its bar is right.
+    float After(float left, uint64_t now) const
+    {
+        if (!Covers(now) || health_ <= 0 || left >= health_) return left;
+        return health_ > 1.5f ? health_ - 1 : health_;
+    }
+    float Whole() const { return health_; }
+
+private:
+    uint64_t until_ = 0;
+    float health_ = 0;
+};

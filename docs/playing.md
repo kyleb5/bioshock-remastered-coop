@@ -24,7 +24,13 @@ To update the mod or remove it, run the installer again.
 | Audio diaries, also when played | Money and ADAM |
 | Plasmids and tonics found lying around | Plasmids and tonics bought with ADAM |
 | Hacked machines and opened safes | Loot, also from bodies and safes |
-| | Rescue or harvest for each Little Sister |
+| Rescue or harvest for each Little Sister: the first choice counts | |
+| Travel to another level | |
+
+## Menus and getting separated
+
+The world goes on while only one of you has a menu, shop or hacking game open, but nothing hurts that player meanwhile.
+If something keeps you apart, choose GO TO FRIEND in the pause menu.
 
 ## Going down
 

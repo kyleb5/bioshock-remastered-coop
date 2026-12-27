@@ -384,6 +384,104 @@ int main()
         a.foes[1].angry = true; go(200);
         Check(b.foes[1].angry && !a.book.PlacedByFriend(2), "and one that is after the host as well");
     }
+    {   // fire: told as it begins, once, and not sent back
+        Alight a, b, old;
+        Check(!old.Step(1) && !old.Step(1), "a fire that was there already is no news");
+        a.Step(0), b.Step(0);
+        const uint8_t news = a.Step(1);
+        Check(news == 1 && !a.Step(1), "a fire is told of as it begins, once");
+        Check(b.Take(news) == 1 && !b.Step(1) && !b.Take(news), "it starts in the other game, and is not sent back");
+        b.Step(0);
+        Check(b.Step(1) == 1, "after it is out, the next one counts again");
+        Check(a.Take(1 | 2) == 2, "only what is not there yet is brought about");
+    }
+    {   // bombs: what the placing game throws is what flies
+        ThrowBook t;
+        const FoeThrow a = {5, {1, 2, 3}, {400, 0, 200}, {}}, c = {6, {9, 9, 9}, {100, 0, 0}, {}};
+        t.Mine(77, 5, 1000);
+        Check(t.Step(1100).empty(), "a bomb waits for word of a throw");
+        t.Heard(c, 1150);
+        Check(t.Step(1160).empty(), "another thrower's does not count");
+        t.Heard(a, 1200);
+        auto go = t.Step(1210);
+        Check(go.size() == 1 && go[0].fly && go[0].bomb == 77 && go[0].as.at[1] == 2 && go[0].as.way[0] == 400, "then flies like that one");
+        go = t.Step(1500);
+        Check(go.size() == 1 && !go[0].bomb && go[0].fly && go[0].as.foe == 6, "nobody throws that one here: it is made");
+        t.Heard(a, 2000);
+        t.Mine(78, 5, 2100);
+        go = t.Step(2101);
+        Check(go.size() == 1 && go[0].fly && go[0].bomb == 78, "also when the word came first");
+        t.Mine(79, 5, 3000);
+        Check(t.Step(4000).empty() && t.Step(4600).size() == 1, "one never told of goes unused");
+        t.Heard(a, 5000);
+        Check(t.Step(5300).size() == 1, "made");
+        t.Mine(81, 5, 5400);
+        go = t.Step(5401);
+        Check(go.size() == 1 && go[0].bomb == 81 && !go[0].fly, "thrown here after all: only one of them flies");
+        FoeThrow wild = a; wild.way[0] = NAN;
+        t.Heard(wild, 6000);
+        t.Mine(80, 5, 6000);
+        Check(t.Step(6010).empty(), "a nonsense throw is ignored");
+    }
+    {   // a Little Sister: the first choice is both players'
+        const SisterChoice rescue = {5, {100, 0, 0}, 0}, harvest = {5, {100, 0, 0}, 1};
+        const std::vector<Sister> one = {{900, 5, {120, 0, 0}, true, true}}, other = {{901, 6, {150, 0, 0}, true, true}}, away = {{902, 6, {5000, 0, 0}, true, true}};
+        const SisterBook::Now free = {false, true, {0, 0, 0}}, busy = {false, false, {0, 0, 0}}, menu = {true, true, {0, 0, 0}}, far_ = {false, true, {9000, 0, 0}};
+        SisterBook a;
+        Check(a.Heard(harvest, 1000), "a choice is heard");
+        auto go = a.Step(one, free, 1010);
+        Check(go.what == SisterBook::kPlay && go.object == 900 && go.harvest, "and plays here the same way");
+        Check(!a.Waiting() && a.Step(one, free, 1020).what == SisterBook::kNothing && !a.Heard(rescue, 1030), "once");
+        SisterBook b;
+        b.Mine(5, rescue.at, 1000);
+        Check(!b.Heard(harvest, 1100), "a choice made here first stays");
+        SisterBook both;
+        both.Mine(6, rescue.at, 1000);
+        Check(!both.Heard(harvest, 1100), "also when the games number her differently");
+        SisterBook d;
+        d.Heard(rescue, 1000);
+        Check(d.Step(other, free, 1010).object == 901, "the one in the same place is taken for her");
+        SisterBook e;
+        e.Heard(rescue, 1000);
+        Check(e.Step(away, free, 3000).what == SisterBook::kNothing && e.Step(away, free, 22000).what == SisterBook::kNothing && !e.Waiting(), "never one somewhere else");
+        SisterBook f;
+        f.Heard(rescue, 1000);
+        Check(f.Step(one, busy, 2000).what == SisterBook::kNothing && f.Step(one, free, 3000).what == SisterBook::kPlay, "it waits for free hands");
+        SisterBook late;
+        late.Heard(rescue, 1000);
+        Check(late.Step(one, busy, 2000).what == SisterBook::kNothing && late.Step(one, busy, 14000).what == SisterBook::kSettle, "but not for ever");
+        SisterBook held;
+        held.Heard(rescue, 1000);
+        bool quiet = true;
+        for (uint64_t t = 1000; t < 60000; t += 100) quiet &= held.Step(one, menu, t).what == SisterBook::kNothing;
+        Check(quiet && held.Step(one, free, 60000).what == SisterBook::kPlay, "a menu holds it up");
+        SisterBook i;
+        i.Heard(harvest, 1000);
+        go = i.Step(one, far_, 1010);
+        Check(go.what == SisterBook::kSettle && go.harvest, "a player far away is not taken from what they do");
+        SisterBook j;
+        std::vector<Sister> notYet = {{900, 5, {120, 0, 0}, false, true}}, gone = {{900, 5, {120, 0, 0}, false, false}};
+        j.Heard(rescue, 1000);
+        Check(j.Step(notYet, free, 2000).what == SisterBook::kNothing && j.Step(notYet, free, 9500).what == SisterBook::kPlay, "one not ready yet gets a moment");
+        SisterBook settled;
+        settled.Heard(rescue, 1000);
+        Check(settled.Step(gone, free, 9500).what == SisterBook::kNothing, "one already settled is left alone");
+        SisterChoice wild = rescue; wild.at[1] = NAN;
+        Check(!SisterBook().Heard(wild, 1000), "a nonsense choice is ignored");
+    }
+    {   // a thrower faces the same way in both games, and does not have to move for it
+        Side a(true, 0), b(false, 5000);
+        a.foes = {Make(1, 100, 100)}, b.foes = a.foes;
+        a.foes[0].throws = b.foes[0].throws = true;
+        a.foes[0].yaw = 9000;
+        FoeOrder o;
+        for (uint64_t t = 1000; t < 2500; t += 16) {
+            a.Frame(b.me, t);
+            for (auto& r : a.book.Reports(a.foes)) b.book.Take(r, t);
+            o = b.book.Step(b.foes[0], b.me, a.me, t, 0.016f);
+        }
+        Check(o.turned && o.yaw == 9000 && !o.move, "a thrower faces the same way in both games");
+    }
     printf("%d failure(s)\n", failures);
     return failures;
 }

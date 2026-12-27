@@ -12,6 +12,7 @@ TEXTS, SPRITE, BUTTON, POLL = (1934, 1935, 1936), 1937, 1938, 1939
 POLL_DEPTH, ROOT_DEPTH = 900, 901
 # INVITE FRIEND: its text, the clip around it, the entry and the click area.
 P_TEXT, P_CLIP, P_ENTRY, P_BUTTON = 1940, 1941, 1942, 1943
+P_POLL, P_POLL_DEPTH = 1944, 101      # rewrites the entry's words, which the game swaps out with the highlight
 P_SLOTS = (172, 1918)              # entry lists of the two pause screens
 P_STEP, P_HIT, P_DEPTH = 45, 33.75, 100
 
@@ -329,7 +330,7 @@ def build(data):
             defs[struct.unpack_from('<H', body)[0]] = body
         if code == 26:
             assert swf.read_place(body)['depth'] not in (POLL_DEPTH, ROOT_DEPTH), 'depth already used'
-    for cid in TEXTS + (SPRITE, BUTTON, POLL, P_TEXT, P_CLIP, P_ENTRY, P_BUTTON):
+    for cid in TEXTS + (SPRITE, BUTTON, POLL, P_TEXT, P_CLIP, P_ENTRY, P_BUTTON, P_POLL):
         assert cid not in defs, 'character id already used'
 
     out, frame, done, named, pause, cleared = [], 1, set(), 0, 0, set()
@@ -346,21 +347,23 @@ def build(data):
         elif code == 39 and struct.unpack_from('<H', body)[0] in P_SLOTS:
             if 'invite' not in done:
                 out.extend(tag(c, b, long=True) for c, b in invite_defs(defs)); done.add('invite')
+                out.append(tag(39, coop_page.every_frame(P_POLL, coop_page.mate()), long=True))
             raw = tag(39, patch_slots(body, P_STEP, P_ENTRY), long=True); pause += 1
         elif code == 12 and frame in coop_page.PAUSE_FRAMES and b'AcceptOrSelect\x00' in body:
             raw = tag(12, patch_pause_script(body, pause_rows(tags, frame)), long=True); pause += 1
         elif code == 26 and frame in coop_page.PAUSE_FRAMES:
             p = swf.read_place(body)
-            assert p['depth'] != P_DEPTH, 'depth already used'
+            assert p['depth'] not in (P_DEPTH, P_POLL_DEPTH), 'depth already used'
             if p.get('name', '').startswith('Slot_F2_') and int(p['name'][8:]) >= 2:
                 if p['name'] == 'Slot_F2_2':
                     m = p['matrix']
                     out.append(tag(26, replaced(body, p, depth=P_DEPTH, char=P_BUTTON, name='Slot_F2_11',
                                                 mat=matrix(m['x'], m['y'] + P_HIT, m.get('scale'))))); pause += 1
+                    out.append(tag(26, struct.pack('<BHH', 0x02, P_POLL_DEPTH, P_POLL)))
                 else:
                     raw = tag(26, moved(body, p, P_HIT))
         elif code == 28 and frame - 1 in coop_page.PAUSE_FRAMES and frame not in cleared:
-            out.append(tag(28, struct.pack('<H', P_DEPTH))); cleared.add(frame)
+            out.extend(tag(28, struct.pack('<H', d)) for d in (P_DEPTH, P_POLL_DEPTH)); cleared.add(frame)
         elif code == 12 and frame == SCREEN and b'AcceptOrSelect\x00' in body:
             raw = tag(12, patch_screen_script(body), long=True); done.add('choose')
         elif code == 12 and frame == 1 and b'UIHighlightDown\x00' in body:

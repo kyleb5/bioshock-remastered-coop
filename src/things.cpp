@@ -13,14 +13,18 @@ namespace {
 
 enum { kInside, kHealth, kLocation, kRotation, kXLevel, kFields };
 Field g_f[kFields] = {{"ShockDoor", "PawnsInsideDoor", 0}, {"ReactiveActor", "Health", 0}, {"Actor", "Location", 0}, {"Actor", "Rotation", 0}, {"Actor", "XLevel", 0}};
+// How long something is on fire, frozen or shocked. Not every build has to have these.
+enum { kStates = 3 };
+Field g_until[kStates] = {{"ReactiveActor", "BurningUntil", 0}, {"ReactiveActor", "FrozenUntil", 0}, {"ReactiveActor", "ShockedUntil", 0}};
+Field g_clock[2] = {{"Actor", "Level", 0}, {"LevelInfo", "TimeSeconds", 0}};
 // Yes-or-no fields share their place with others.
 struct Bit { const char* path; Field field; uint32_t mask; };
 enum { kMoving, kHeldOpen, kLocked, kBroken, kGone, kBits };
 Bit g_bit[kBits] = {{"ShockGame.ShockDoor.bIsInOperation", {"ShockDoor", "bIsInOperation", 0}, 0}, {"ShockGame.ShockDoor.bInitiallyOpen", {"ShockDoor", "bInitiallyOpen", 0}, 0},
                     {"ShockGame.ShockDoor.bLocked", {"ShockDoor", "bLocked", 0}, 0}, {"ShockGame.ShockDoor.bBroken", {"ShockDoor", "bBroken", 0}, 0},
                     {"Engine.Actor.bDeleteMe", {"Actor", "bDeleteMe", 0}, 0}};
-enum { kOpenAndHold, kMayClose, kDamage, kSetLocation, kSetRotation, kCalls };
-const char* const kCallNames[kCalls] = {"OpenAndHold", "GivePermissionToClose", "TakeScriptedDamage", "SetLocation", "SetRotation"};
+enum { kOpenAndHold, kMayClose, kUnlock, kDamage, kSetLocation, kSetRotation, kSetBurning, kSetFrozen, kSetShocked, kCalls };
+const char* const kCallNames[kCalls] = {"OpenAndHold", "GivePermissionToClose", "Unlock", "TakeScriptedDamage", "SetLocation", "SetRotation", "SetBurning", "SetFrozen", "SetShocked"};
 int g_call[kCalls];
 
 struct Thing {
@@ -31,9 +35,14 @@ struct Thing {
     bool dead;
     bool held;        // a door open here only because the friend is in it
     uint64_t heldAt;
+    uint64_t shutOutAt;  // since when it is locked here with the friend in it
     bool forFriend;   // it moves because of that, and will until it is shut again
     Resting rest;
+    Alight alight;
 };
+#pragma pack(push, 1)
+struct Lit { uint64_t id; uint8_t states; };
+#pragma pack(pop)
 
 std::mutex g_lock;
 std::map<uint32_t, Thing> g_things;         // by object
@@ -42,6 +51,7 @@ std::set<uint64_t> g_open, g_said, g_theirs;  // doors this player is in; as las
 bool g_openNews = false;
 std::vector<uint64_t> g_broken, g_break;    // to tell; to do here
 std::vector<Placed> g_moved, g_place;       // the same
+std::vector<Lit> g_lit, g_light;            // and the same
 uint32_t g_forPlayer = 0;
 bool g_together = false, g_host = false;
 uint64_t g_togetherAt = 0;
@@ -91,7 +101,7 @@ void Find(uint32_t player)
     std::lock_guard<std::mutex> hold(g_lock);
     const bool fresh = player != g_forPlayer;
     if (fresh) {
-        g_open.clear(), g_said.clear(), g_theirs.clear(), g_broken.clear(), g_break.clear(), g_moved.clear(), g_place.clear();
+        g_open.clear(), g_said.clear(), g_theirs.clear(), g_broken.clear(), g_break.clear(), g_moved.clear(), g_place.clear(), g_lit.clear(), g_light.clear();
         g_openNews = false;
     } else {
         for (auto& p : things) {
@@ -138,13 +148,20 @@ void Doors(uint32_t player, uint64_t now)
         // One with nobody in it was opened with a button. One that a script holds
         // open is held open in the other game by the same script.
         if (moving && (me ? t.held || !Is(p.first, kHeldOpen) : nobody && !t.forFriend && !Is(p.first, kHeldOpen))) open.insert(t.id);
+        if (!theirs || !Is(p.first, kLocked)) t.shutOutAt = 0;
         if (theirs && !(t.held && moving) && now - t.heldAt > 500) {
             t.heldAt = now;
             if (!t.held && Is(p.first, kHeldOpen)) continue;
             if (Is(p.first, kLocked) || Is(p.first, kBroken)) {
                 static uint64_t toldFor = 0;
                 if (toldFor != t.id) toldFor = t.id, Say("is locked here, but your friend is in it", p.first);
-                continue;
+                // A script usually unlocks it here a moment later, or is locking it in both
+                // games. If not, it must not shut this player out: it is open in the other game.
+                if (!t.shutOutAt) t.shutOutAt = now;
+                if (Is(p.first, kBroken) || now - t.shutOutAt < 3000) continue;
+                Say("unlocked, as in your friend's game", p.first);
+                ScriptCall(p.first, g_call[kUnlock], Code());
+                if (Is(p.first, kLocked)) { t.shutOutAt = now; continue; }
             }
             if (!t.held) Say("opens for your friend", p.first);
             t.held = t.forFriend = true;
@@ -159,6 +176,22 @@ void Doors(uint32_t player, uint64_t now)
 
 void Loose(uint64_t now)
 {
+    const bool timed = g_clock[0].at && g_clock[1].at;
+    const float time = timed ? GetF(Get(g_forPlayer + g_clock[0].at) + g_clock[1].at) : 0;
+    static const char* const kLit[] = {"set on fire", "frozen", "shocked"};
+    for (const Lit& l : g_light) {
+        auto it = g_byId.find(l.id);
+        if (it == g_byId.end()) continue;
+        Thing& t = g_things[it->second];
+        if (t.door || t.dead || !Still(it->second, t)) continue;
+        const uint8_t begin = t.alight.Take(l.states);
+        for (int i = 0; i < kStates; ++i)
+            if (begin & 1 << i) {
+                ScriptCall(it->second, g_call[kSetBurning + i], Code().Float(1.0f).Object(g_forPlayer));
+                Say((std::string(kLit[i]) + " by your friend").c_str(), it->second);
+            }
+    }
+    g_light.clear();
     for (auto& p : g_things) {
         Thing& t = p.second;
         if (t.door || t.dead) continue;
@@ -171,6 +204,15 @@ void Loose(uint64_t now)
             continue;
         }
         t.health = health;
+        if (timed) {
+            uint8_t on = 0;
+            for (int i = 0; i < kStates; ++i) if (g_until[i].at && GetF(p.first + g_until[i].at) > time) on |= 1 << i;
+            const uint8_t news = t.alight.Step(on);
+            if (news && g_lit.size() < 200) {
+                g_lit.push_back({t.id, news});
+                for (int i = 0; i < kStates; ++i) if (news & 1 << i) Say(kLit[i], p.first);
+            }
+        }
         if (!t.moves || Is(p.first, kGone)) continue;
         Placed at = {t.id, {}, {}};
         if (!Peek(at.at, p.first + g_f[kLocation].at, sizeof at.at) || !Peek(at.turn, p.first + g_f[kRotation].at, sizeof at.turn)) continue;
@@ -229,6 +271,9 @@ void ThingsPrepare(bool together, bool host)
     uint32_t player = PlayerObject();
     if (player && !g_f[kXLevel].at) {
         FindFields(g_f, kFields);
+        FindFields(g_until, kStates);
+        FindFields(g_clock, 2);
+        if (!g_until[0].at || !g_clock[0].at || !g_clock[1].at) Log("things: fire is not found, it is not shared");
         for (Bit& b : g_bit) {
             FindFields(&b.field, 1);
             uint32_t flag = FindObject("BoolProperty", b.path);
@@ -252,7 +297,7 @@ void ThingsPrepare(bool together, bool host)
         }
     }
     std::lock_guard<std::mutex> hold(g_lock);
-    if (!together) g_theirs.clear(), g_said.clear(), g_broken.clear(), g_moved.clear();
+    if (!together) g_theirs.clear(), g_said.clear(), g_broken.clear(), g_moved.clear(), g_lit.clear();
     g_together = all && together;
     g_host = host;
     g_togetherAt = now;
@@ -281,7 +326,8 @@ void ThingsBeforeSave()
     for (auto& p : g_things) if (p.second.held) Release(p.first, p.second);
 }
 
-// Messages: 'D' the doors this player is in, 'X' things broken, 'M' things at rest elsewhere.
+// Messages: 'D' the doors this player is in, 'X' things broken, 'M' things at rest elsewhere,
+// 'I' things that caught fire, froze or were shocked.
 void ThingsTalk(const NoteSender& send)
 {
     std::lock_guard<std::mutex> hold(g_lock);
@@ -298,6 +344,13 @@ void ThingsTalk(const NoteSender& send)
         if (!send(m, true)) return;
         g_broken.erase(g_broken.begin(), g_broken.begin() + n);
     }
+    while (!g_lit.empty()) {
+        std::vector<uint8_t> m(1, 'I');
+        size_t n = g_lit.size() < 50 ? g_lit.size() : 50;
+        m.insert(m.end(), reinterpret_cast<uint8_t*>(g_lit.data()), reinterpret_cast<uint8_t*>(g_lit.data() + n));
+        if (!send(m, true)) return;
+        g_lit.erase(g_lit.begin(), g_lit.begin() + n);
+    }
     while (!g_moved.empty()) {
         std::vector<uint8_t> m(1, 'M');
         size_t n = g_moved.size() < 20 ? g_moved.size() : 20;
@@ -309,10 +362,18 @@ void ThingsTalk(const NoteSender& send)
 
 bool ThingsHear(const std::vector<uint8_t>& note)
 {
-    if (note.empty() || (note[0] != 'D' && note[0] != 'X' && note[0] != 'M')) return false;
+    if (note.empty() || (note[0] != 'D' && note[0] != 'X' && note[0] != 'M' && note[0] != 'I')) return false;
     std::lock_guard<std::mutex> hold(g_lock);
     if (!g_together) return true;
     if (note[0] == 'D') g_theirs.clear();
+    if (note[0] == 'I') {
+        for (size_t at = 1; at + sizeof(Lit) <= note.size() && g_light.size() < 500; at += sizeof(Lit)) {
+            Lit l;
+            memcpy(&l, &note[at], sizeof l);
+            g_light.push_back(l);
+        }
+        return true;
+    }
     if (note[0] == 'M') {
         for (size_t at = 1; at + sizeof(Placed) <= note.size() && g_place.size() < 500; at += sizeof(Placed)) {
             Placed p;

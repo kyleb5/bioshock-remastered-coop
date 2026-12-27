@@ -72,11 +72,11 @@ static int Behaviour()
     check(written == "_root.bsPw=pw3;_root.bsSt=st;", "join page gets its text");
     written.clear();
     page("paused");
-    check(written == "_root.bsGuest=0;", "the pause menu is told this player is not a guest");
+    check(written == "_root.bsGuest=0;_root.bsMate=0;", "the pause menu is told this player is not a guest");
     written.clear();
     MenuSetGuest(true);
     page("paused");
-    check(written == "_root.bsGuest=1;", "and when they are");
+    check(written == "_root.bsGuest=1;_root.bsMate=0;", "and when they are");
     written.clear();
     check(MenuNewGame() < 0, "no new game yet");
     MenuGo("continue");

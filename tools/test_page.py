@@ -5,6 +5,12 @@ import coop_page as cp
 class Clip(dict):
     frame = 1
 
+def true(v):
+    """Like the game: a word is a number first, so "GO" is false."""
+    if not isinstance(v, str): return bool(v)
+    try: return float(v) != 0
+    except ValueError: return False
+
 def run(code, root, sent):
     stack, p, place = [], 0, ''
     while p < len(code):
@@ -26,9 +32,9 @@ def run(code, root, sent):
         elif op == 0x4E: k = stack.pop(); stack.append(stack.pop().get(k))
         elif op == 0x4F: v = stack.pop(); k = stack.pop(); stack.pop()[k] = v
         elif op == 0x49: b = stack.pop(); a = stack.pop(); stack.append(a == b)
-        elif op == 0x12: stack.append(not stack.pop())
+        elif op == 0x12: stack.append(not true(stack.pop()))
         elif op == 0x9D:
-            if stack.pop(): p += struct.unpack('<h', data)[0]
+            if true(stack.pop()): p += struct.unpack('<h', data)[0]
         elif op == 0x17: stack.pop()
         elif op == 0x8B: place = data[:-1].decode()
         elif op == 0x4C: stack.append(stack[-1])
@@ -51,11 +57,11 @@ def run(code, root, sent):
 holder = Clip()
 def redraw(c):
     """Like the game: changing the highlight swaps in a box with the normal words."""
-    c['bsb'] = {'text': c.normal}
+    c['bsb'] = {'text': c.normal, 'bsT': {}}     # bsT: only in the pause menu
 for i, (var, normal) in cp.NORMAL.items():
     c = holder['Slot%d' % i] = Clip(_visible=True, Selectable=True)
     c.normal = normal
-    c['bsa'] = {'text': normal}; redraw(c)
+    c['bsa'] = {'text': normal, 'bsT': {}}; redraw(c)
 holder['Slot0']['_visible'] = False                           # no save game
 delayer = Clip()
 root, sent, bad = Clip(CommandDelayer=delayer, SlotHolder=holder, _currentframe=29, StartScreenPlus=29, TopSelectionActive=False), [], 0
@@ -192,6 +198,11 @@ for frame_no in cp.PAUSE_FRAMES:
     root['selectorPos'] = 11
     check(run(cp.on_pause_choose(), root, sent) == 'returned' and sent == [('FSCommand:BsCoop', 'do invite')], 'Invite Friend tells the mod')
     check((labels(), shown()) == before, 'and the menu itself does not change')
+    for mate, words in (('1', 'GO TO FRIEND'), ('0', 'INVITE FRIEND')):
+        root['bsMate'] = mate
+        for box in cp.BOXES: holder['Slot11'][box]['bsT'] = {'text': 'x'}
+        run(cp.mate(), root, sent)
+        check(all(holder['Slot11'][box]['bsT']['text'] == words for box in cp.BOXES), 'the entry says %s' % words)
 # In the file: every text, clip, entry and button of the game's pause menu is as it was.
 import add_menu
 def pieces(path):

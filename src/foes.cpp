@@ -3,6 +3,7 @@
 #include "dumper.h"
 #include "foes.h"
 #include "script.h"
+#include "world.h"
 
 #include <algorithm>
 #include <memory>
@@ -21,11 +22,12 @@ Field g_f[kFieldCount] = {{"Actor", "Level", 0}, {"LevelInfo", "PawnList", 0}, {
                           {"Turret", "HackedDamageMultiplier", 0}, {"SecurityBot", "HackedDamageMultiplier", 0}, {"Protector", "EndProtectingPlayerTime", 0},
                           {"ShockAI", "OurAIArchetype", 0}, {"LevelInfo", "SpawningManager", 0}, };
 uint32_t g_hackBit[3];             // of the turret, the camera and the Big Daddy
-enum { kTakeSimpleDamage, kRemoveHealth, kAddHealth, kBecomeAggressive, kSetLocation, kSetRotation, kSetHacked, kHackSucceeded, kHack, kStartAlarm, kStopAlarm, kProtect, kSetBurning, kSetFrozen, kSetBerserk, kSetShocked, kIsDormant, kUse, kFastTrace, kCameraMind, kEffect, kHackedEffect, kRepopulate, kSpawnAI, kNone, kDestroy, kCalls };
+enum { kTakeSimpleDamage, kRemoveHealth, kAddHealth, kBecomeAggressive, kSetLocation, kSetRotation, kSetHacked, kHackSucceeded, kHack, kStartAlarm, kStopAlarm, kProtect, kSetBurning, kSetFrozen, kSetBerserk, kSetShocked, kIsDormant, kUse, kFastTrace, kCameraMind, kEffect, kHackedEffect, kRepopulate, kSpawnAI, kNone, kDestroy, kGetSpeed, kSetSpeed, kMayChoose, kHands, kMayAct, kActChoose, kBegin, kFinish, kInterrupt, kSpawn, kCalls };
 const char* const kCallNames[kCalls] = {"TakeSimpleDamage", "RemoveHealth", "AddHealth", "BecomeAggressive", "SetLocation", "SetRotation",
                                         "SetHacked", "OnHackSucceeded", "Hack", "StartAlarm", "StopAlarm",
                                         "BeginProtectingPlayer", "SetBurning", "SetFrozen", "SetBerserk", "SetShocked", "IsDormant", "Use", "FastTrace",
-                                        "GetCameraCommanderAction", "TriggerEffectEvent", "HackSucceeded", "SetRepopulationEnabled", "SpawnScriptedAI", "None", "Destroy"};
+                                        "GetCameraCommanderAction", "TriggerEffectEvent", "HackSucceeded", "SetRepopulationEnabled", "SpawnScriptedAI", "None", "Destroy", "HavokGetLinearVelocity", "HavokSetLinearVelocity",
+                                        "CanSaveOrPacify", "GetHands", "CanExecuteAction", "ExorciseGatherer", "BeginExorcisingGatherer", "OnCompletedExorcisingGatherer", "InterruptGathererInteraction", "Spawn"};
 int g_call[kCalls];
 
 std::mutex g_lock;                 // everything below
@@ -36,7 +38,7 @@ bool g_ready = false, g_together = false, g_host = false;
 float g_kin[3];
 uint64_t g_togetherAt = 0;
 
-struct Who { uint64_t id; bool fixed, ai, scripted; int machine;  uint32_t name; int suffix; };
+struct Who { uint64_t id; bool fixed, ai, scripted, throws, sister; int machine;  uint32_t name; int suffix; };
 std::map<uint32_t, Who> g_who;     // by object; game thread
 
 enum { kGame, kManager, kAlarmOn, kAlarmTarget, kAlarmLeft, kAlarmBots, kAlarmCount, kAlarmFields };
@@ -78,10 +80,12 @@ const Who& Look(uint32_t pawn)
     w.id = Hash(Hash(14695981039346656037ull, kind), label) + static_cast<uint64_t>(suffix) * kFoeStep;
     w.fixed = strstr(kind, "Turret") || strstr(kind, "Camera");
     w.scripted = strstr(kind, "ScriptedAI") != nullptr;
+    w.throws = strstr(kind, "Grenadier") != nullptr;
     w.machine = strstr(kind, "Turret") ? 1 : strstr(kind, "SecurityCamera") ? 2 : strstr(kind, "SecurityBot") ? 3 : IsKind(pawn, "Protector") ? 4 : 0;
-    // A Little Sister is left to each game: saving or harvesting her is every
-    // player's own choice, and a saved one runs off while the other still waits.
-    bool sister = strstr(kind, "Gatherer") && !strstr(kind, "PlayerEscorted");
+    // A Little Sister walks about in each game by herself; only what becomes of her
+    // is shared, see SisterBook.
+    const bool sister = strstr(kind, "Gatherer") && !strstr(kind, "PlayerEscorted");
+    w.sister = sister && IsKind(pawn, "Gatherer");
     w.ai = strcmp(kind, "ShockPlayer") != 0 && !strstr(kind, "Scout") && !sister;
     return w;
 }
@@ -209,10 +213,10 @@ void Order(uint32_t pawn, const Foe& f, const FoeOrder& o)
         Code c;
         c.Vector(slide ? o.to : o.goal).Bool(true);
         ScriptCall(pawn, g_call[kSetLocation], c);
-        if (o.turned) {
-            const int turn[3] = {0, static_cast<uint16_t>(o.yaw), 0};
-            ScriptCall(pawn, g_call[kSetRotation], Code().Rotator(turn));
-        }
+    }
+    if (o.turned) {
+        const int turn[3] = {0, static_cast<uint16_t>(o.yaw), 0};
+        ScriptCall(pawn, g_call[kSetRotation], Code().Rotator(turn));
     }
 }
 
@@ -342,7 +346,215 @@ void Alarm(uint32_t player, uint32_t level)
     }
 }
 
+// Bombs just made, by the enemies of either kind of game; game thread.
+struct Bomb { uint32_t object, cls; int name, suffix; uint64_t foe, madeAt; bool held; float at[3], way[3]; };
+std::vector<Bomb> g_bombs;
+uint32_t g_bombBegins = 0;          // the function each projectile runs first
+ThrowBook g_throws;
+std::vector<FoeThrow> g_thrown;     // to tell of
+enum { kDamager, kAmmo, kFactory, kWhen, kFuse, kAfter, kOuter, kInner, kLasts, kNear, kBombFields };
+Field g_b[kBombFields] = {{"ShockProjectile", "Damager", 0}, {"ShockProjectile", "ProjectileData", 0}, {"ShockProjectile", "DamageFactoryClass", 0},
+                          {"ExplosiveProjectile", "ExplodeOnNextImpact", 0}, {"ExplosiveProjectile", "bShouldStartFuseOnImpact", 0}, {"ExplosiveProjectile", "FuseTime", 0},
+                          {"ExplosiveProjectile", "OuterDamageRadius", 0}, {"ExplosiveProjectile", "InnerDamageRadius", 0},
+                          {"ExplosiveProjectile", "DamageDuration", 0}, {"ExplosiveProjectile", "ExplodeNearOtherPawnsRadius", 0}};
+
+bool Still(const Bomb& b) { return ClassOf(b.object) == b.cls && NameNumber(b.object) == b.name && NameSuffix(b.object) == b.suffix; }
+void Fly(const Bomb& b, const float at[3], const float way[3])
+{
+    ScriptCall(b.object, g_call[kSetLocation], Code().Vector(at).Bool(true));
+    ScriptCall(b.object, g_call[kSetSpeed], Code().Vector(way));
+}
+
+// What a bomb of this game is like, to be made in the other one.
+FoeBomb Like(uint32_t bomb)
+{
+    FoeBomb b = {};
+    for (const Field& f : g_b) if (!f.at) return b;
+    if (!IsKind(bomb, "ExplosiveProjectile")) return b;
+    const uint32_t ammo = Get(bomb + g_b[kAmmo].at), factory = Get(bomb + g_b[kFactory].at);
+    if (!ammo || !factory) return b;
+    PathText(ClassOf(ammo), b.ammo, sizeof b.ammo);
+    PathText(factory, b.factory, sizeof b.factory);
+    b.when = Get(bomb + g_b[kWhen].at) & 3, b.fuse = Get(bomb + g_b[kFuse].at) & 1;
+    b.after = GetF(bomb + g_b[kAfter].at), b.outer = GetF(bomb + g_b[kOuter].at), b.inner = GetF(bomb + g_b[kInner].at);
+    b.lasts = GetF(bomb + g_b[kLasts].at), b.near_ = GetF(bomb + g_b[kNear].at);
+    PathText(ClassOf(bomb), b.cls, sizeof b.cls);  // last: empty means that it cannot be told
+    return b;
+}
+
+// Throws one the thrower of this game does not throw.
+bool Make(const FoeThrow& t)
+{
+    char cls[64], ammoIs[64], factoryIs[64];
+    memcpy(cls, t.bomb.cls, 64), memcpy(ammoIs, t.bomb.ammo, 64), memcpy(factoryIs, t.bomb.factory, 64);
+    cls[63] = ammoIs[63] = factoryIs[63] = 0;
+    for (const char* name : {cls, ammoIs, factoryIs}) if (strncmp(name, "Shock", 5)) return false;
+    uint32_t foe = 0;
+    for (auto& w : g_who) if (w.second.id == t.foe && w.second.throws) foe = w.first;
+    for (const Field& f : g_b) if (!f.at) return false;
+    const uint32_t kind = FindObject("Class", cls), ammoKind = FindObject("Class", ammoIs), factory = FindObject("Class", factoryIs);
+    if (!foe || !kind || !ammoKind || !factory || !strstr(cls, "Projectile")) return false;
+    static uint32_t ammo = 0, ammoIndex = 0;
+    if (!ammo || ObjectAt(ammoIndex) != ammo || ClassOf(ammo) != ammoKind) {
+        ammo = 0;
+        char path[128], map[64] = "";
+        PathText(PlayerObject(), map, sizeof map);
+        map[strcspn(map, ".")] = 0;
+        for (uint32_t i = 0; i < 400000 && !ammo; ++i) {
+            const uint32_t o = ObjectAt(i);
+            if (!o || ClassOf(o) != ammoKind) continue;
+            PathText(o, path, sizeof path);
+            if (!_strnicmp(path, map, strlen(map))) ammo = o, ammoIndex = i;
+        }
+        if (!ammo) return false;
+    }
+    const size_t before = g_bombs.size();
+    const int level[3] = {};
+    uint32_t made[64] = {};
+    if (!ScriptCall(PlayerObject(), g_call[kSpawn], Code().Object(kind).Op(kNothing).Op(kNothing).Vector(t.at).Rotator(level).Bool(true), made) || !made[0]) return false;
+    if (g_bombs.size() > before) g_bombs.resize(before);  // the mod's own, not one to hold back
+    const uint32_t o = made[0];
+    if (ClassOf(o) != kind || !IsKind(o, "ExplosiveProjectile")) return false;
+    auto put = [&](int field, uint32_t v) { *reinterpret_cast<uint32_t*>(static_cast<uintptr_t>(o + g_b[field].at)) = v; };
+    auto putF = [&](int field, float v) { *reinterpret_cast<float*>(static_cast<uintptr_t>(o + g_b[field].at)) = v; };
+    put(kAmmo, ammo), put(kFactory, factory), put(kDamager, foe), put(kWhen, t.bomb.when & 3), put(kFuse, t.bomb.fuse & 1);
+    putF(kAfter, t.bomb.after), putF(kOuter, t.bomb.outer), putF(kInner, t.bomb.inner), putF(kLasts, t.bomb.lasts), putF(kNear, t.bomb.near_);
+    ScriptCall(o, g_call[kSetSpeed], Code().Vector(t.way));
+    return true;
+}
+
+void Bombs(uint64_t now)
+{
+    static const float kStill[3] = {};
+    for (const ThrowBook::Go& go : g_throws.Step(now)) {
+        if (!go.bomb) {
+            if (!go.as.bomb.cls[0]) continue;
+            const bool made = Make(go.as);
+            Log("foes: a bomb only your friend's game threw, %s, from %.0f %.0f %.0f", made ? "made here" : "could not be made", go.as.at[0], go.as.at[1], go.as.at[2]);
+            continue;
+        }
+        for (size_t i = 0; i < g_bombs.size(); ++i) {
+            const Bomb b = g_bombs[i];
+            if (b.object != go.bomb || !b.held) continue;
+            g_bombs.erase(g_bombs.begin() + i);
+            if (!Still(b)) break;
+            if (go.fly) Fly(b, go.as.at, go.as.way);
+            else ScriptCall(b.object, g_call[kDestroy], Code());
+            Log(go.fly ? "foes: a bomb flies as in your friend's game, from %.0f %.0f %.0f" : "foes: a bomb your friend's game did not throw, taken away at %.0f %.0f %.0f",
+                go.fly ? go.as.at[0] : b.at[0], go.fly ? go.as.at[1] : b.at[1], go.fly ? go.as.at[2] : b.at[2]);
+            break;
+        }
+    }
+    for (size_t i = 0; i < g_bombs.size();) {
+        Bomb& b = g_bombs[i];
+        if (!Still(b) || now - b.madeAt > 6000) { g_bombs.erase(g_bombs.begin() + i); continue; }
+        if (b.held) { Fly(b, b.at, kStill); ++i; continue; }
+        const uint32_t by = Get(b.object + g_b[kDamager].at);
+        if (!by && now - b.madeAt < 1000) { ++i; continue; }  // not told yet whose it is
+        auto w = g_who.find(by);
+        if (!by || w == g_who.end() || !w->second.throws) { g_bombs.erase(g_bombs.begin() + i); continue; }
+        // Some are carried a while first; it is thrown once it moves.
+        float speed[64] = {};
+        if (!ScriptCall(b.object, g_call[kGetSpeed], Code(), speed) || !Peek(b.at, b.object + g_f[kLocationAt].at, sizeof b.at)) { g_bombs.erase(g_bombs.begin() + i); continue; }
+        if (std::fabs(speed[0]) + std::fabs(speed[1]) + std::fabs(speed[2]) < 150) { ++i; continue; }
+        memcpy(b.way, speed, sizeof b.way);
+        b.foe = w->second.id;
+        if (g_book->PlacedByFriend(b.foe)) {
+            b.held = true;
+            b.madeAt = now;
+            g_throws.Mine(b.object, b.foe, now);
+            ++i;
+            continue;
+        }
+        FoeThrow t = {b.foe, {b.at[0], b.at[1], b.at[2]}, {b.way[0], b.way[1], b.way[2]}, Like(b.object)};
+        g_thrown.push_back(t);
+        Log("foes: number %d throws a bomb from %.0f %.0f %.0f", w->second.suffix, b.at[0], b.at[1], b.at[2]);
+        g_bombs.erase(g_bombs.begin() + i);
+    }
+}
+
+// The friend is gone: whatever is held back flies on as it was thrown.
+void BombsGo()
+{
+    for (const Bomb& b : g_bombs) if (b.held && Still(b)) Fly(b, b.at, b.way);
+    g_bombs.clear();
+    g_throws = ThrowBook();
+    g_thrown.clear();
+}
+
+// Little Sisters. The first list is the game thread's alone: a choice is seen while
+// other code may hold the lock.
+struct Chosen { uint32_t sister; bool harvest; };
+std::vector<Chosen> g_choseNow;
+std::vector<SisterChoice> g_chose;  // to tell of
+SisterBook g_sisters;
+uint32_t g_choiceBegins = 0;        // the function that starts either scene
+uint32_t g_settled = 0;             // the bit that says somebody has chosen
+bool g_choiceMine = true;           // not while carrying out the friend's
+enum { kTarget, kSettledAt, kChoiceFields };
+Field g_c[kChoiceFields] = {{"ShockPlayer", "CurrentExorcismTarget", 0}, {"Gatherer", "HasBeenSavedOrPacified", 0}};
+
+void Sisters(uint32_t player, const PlayerState& me, const std::vector<uint32_t>& pawns, uint64_t now)
+{
+    static uint64_t playingSince = 0;
+    for (const Chosen& c : g_choseNow) {
+        SisterChoice s = {Look(c.sister).id, {}, static_cast<uint8_t>(c.harvest)};
+        if (!Peek(s.at, c.sister + g_f[kLocationAt].at, sizeof s.at)) continue;
+        g_sisters.Mine(s.sister, s.at, now);
+        g_chose.push_back(s);
+        Log("sister: number %d, you chose to %s; told your friend", NameSuffix(c.sister), c.harvest ? "harvest" : "rescue");
+    }
+    g_choseNow.clear();
+    const uint32_t target = Get(player + g_c[kTarget].at);
+    if (!target) playingSince = 0;
+    else if (playingSince && now - playingSince > 45000) {  // it must never keep the player's hands
+        playingSince = 0;
+        Log("sister: the scene did not end by itself; ended");
+        ScriptCall(player, g_call[kInterrupt], Code());
+    }
+    if (!g_sisters.Waiting() || target) return;
+    std::vector<Sister> here;
+    for (uint32_t p : pawns) {
+        if (!p || !Look(p).sister) continue;
+        Sister s = {p, Look(p).id, {}, false, false};
+        s.open = GetF(p + g_f[kHealthAt].at) > 0 && !(Get(p + g_c[kSettledAt].at) & g_settled);
+        uint32_t ready[64] = {};
+        s.ready = s.open && ScriptCall(p, g_call[kMayChoose], Code(), ready) && ready[0];
+        if (Peek(s.at, p + g_f[kLocationAt].at, sizeof s.at)) here.push_back(s);
+    }
+    SisterBook::Now mine = {PauseWanted(), false, {me.location[0], me.location[1], me.location[2]}};
+    uint32_t hands[64] = {}, may[64] = {};
+    // With busy hands the game would take the controls away and never start the scene.
+    mine.able = !DownedLife() && ScriptCall(player, g_call[kHands], Code(), hands) && hands[0] &&
+                ScriptCall(hands[0], g_call[kMayAct], Code().Name(g_call[kActChoose]), may) && may[0];
+    const SisterBook::Go go = g_sisters.Step(here, mine, now);
+    if (go.what == SisterBook::kNothing) return;
+    Log("sister: number %d, your friend chose to %s; %s", NameSuffix(go.object), go.harvest ? "harvest" : "rescue", go.what == SisterBook::kPlay ? "it plays here too" : "done here without the scene");
+    g_choiceMine = false;
+    if (go.what == SisterBook::kPlay) {
+        ScriptCall(player, g_call[kBegin], Code().Object(go.object).Bool(go.harvest));
+        playingSince = now;
+    } else {
+        uint32_t* at = reinterpret_cast<uint32_t*>(static_cast<uintptr_t>(player + g_c[kTarget].at));
+        *at = go.object;
+        ScriptCall(player, g_call[kFinish], Code().Bool(go.harvest));
+        *at = 0;
+    }
+    g_choiceMine = true;
+}
+
 }  // namespace
+
+void FoesBegins(uint32_t function, uint32_t self, uint32_t locals)
+{
+    if (function && function == g_choiceBegins && g_choiceMine && self == PlayerObject()) {
+        const uint32_t sister = Get(locals);
+        if (sister && g_choseNow.size() < 4) g_choseNow.push_back({sister, (Get(locals + 4) & 1) != 0});
+        return;
+    }
+    if (!function || function != g_bombBegins || g_bombs.size() >= 40) return;
+    g_bombs.push_back({self, ClassOf(self), NameNumber(self), NameSuffix(self), 0, GetTickCount64(), false, {}, {}});
+}
 
 void FoesPrepare(bool together, bool host, const float kin[3])
 {
@@ -350,6 +562,14 @@ void FoesPrepare(bool together, bool host, const float kin[3])
     if (player && !g_f[kStateAt].at) {
         FindFields(g_f, kFieldCount);
         FindFields(g_a, kAlarmFields);
+        FindFields(g_b, kBombFields);
+        if (g_b[kDamager].at) g_bombBegins = FindObject("Function", "ShockGame.ShockProjectile.PostBeginPlay");
+        FindFields(g_c, kChoiceFields);
+        const uint32_t settled = FindObject("BoolProperty", "ShockAI.Gatherer.HasBeenSavedOrPacified");
+        if (g_c[kTarget].at && g_c[kSettledAt].at && settled && Peek(&g_settled, settled + 0x9C, 4) && g_settled)
+            g_choiceBegins = FindObject("Function", "ShockGame.ShockPlayer.BeginExorcisingGatherer");
+        if (!g_choiceBegins) Log("sister: not where expected, each player chooses for their own");
+        if (!g_bombBegins) Log("foes: bombs not found, each game throws its own");
         static const char* const kBits[] = {"ShockAI.Turret.bIsHacked", "ShockAI.SecurityCamera.bIsHacked", "ShockAI.Protector.bProtectingPlayer"};
         for (int i = 0; i < 3; ++i) {
             uint32_t flag = FindObject("BoolProperty", kBits[i]);
@@ -364,6 +584,8 @@ void FoesPrepare(bool together, bool host, const float kin[3])
         if (together || g_book) g_book.reset(together ? new FoeBook(host) : nullptr);
         g_foes.clear();
         g_alarm.Forget();
+        g_sisters = SisterBook();
+        g_chose.clear();
         g_alarmDo = AlarmBook::kNothingToDo;
         g_forPlayer = player;
         g_host = host;
@@ -379,8 +601,10 @@ void FoesFrame(float seconds)
     uint32_t player = PlayerObject();
     uint64_t now = GetTickCount64();
     if (!g_ready || !g_together || !g_book || player != g_forPlayer || now - g_togetherAt > 2000) {
-        if (player != g_forPlayer) g_quiet.clear();  // another level: they are gone
+        if (player != g_forPlayer) g_quiet.clear(), g_bombs.clear();  // another level: they are gone
         ShotsBack();
+        BombsGo();
+        g_choseNow.clear();
         return;
     }
     PlayerState me = {};
@@ -428,7 +652,9 @@ void FoesFrame(float seconds)
         f.id = w.id;
         f.fixed = w.fixed;
         const uint32_t physics = Get(p + g_f[kPhysicsAt].at) & 255;
-        f.acting = w.scripted || physics == 0;  // 0: a script has taken its legs away
+        // 0: a script has taken its legs away. A flying bot has none, and is like that all the time.
+        f.acting = w.scripted || (physics == 0 && w.machine != 3);
+        f.throws = w.throws;
         f.hacked = Hacked(p, w.machine);
         if (w.machine == 3 && f.hacked) {
             uint32_t off[64] = {};
@@ -459,6 +685,8 @@ void FoesFrame(float seconds)
         g_foes.push_back(f);
     }
     BotRoom(player, friends);
+    Bombs(now);
+    if (g_choiceBegins) Sisters(player, me, pawns, now);
     if (g_host) Answer(pawns);
     else Match(player, level, now);
 }
@@ -470,7 +698,8 @@ void FoesBeforeSave()
 }
 
 // Messages: 'F' reports, 'H' damage done, 'A' how much of it the host has taken,
-// 'B' the alarm: on or off, how many bots, their class.
+// 'B' the alarm: on or off, how many bots, their class; 'T' a bomb thrown,
+// 'C' what a player chose to do with a Little Sister.
 void FoesTalk(uint64_t now, const NoteSender& send)
 {
     static uint64_t nextReport = 0, nextHurt = 0;
@@ -482,6 +711,18 @@ void FoesTalk(uint64_t now, const NoteSender& send)
         std::vector<uint8_t> m = {'B', static_cast<uint8_t>(news), static_cast<uint8_t>(g_alarmMany < 1 ? 1 : g_alarmMany > 8 ? 8 : g_alarmMany)};
         m.insert(m.end(), path, path + strlen(path));
         if (!send(m, true)) g_alarm.Unsent(news);
+    }
+    for (const FoeThrow& t : g_thrown) {
+        std::vector<uint8_t> m(1, 'T');
+        m.insert(m.end(), reinterpret_cast<const uint8_t*>(&t), reinterpret_cast<const uint8_t*>(&t + 1));
+        send(m, true);
+    }
+    g_thrown.clear();
+    while (!g_chose.empty()) {
+        std::vector<uint8_t> m(1, 'C');
+        m.insert(m.end(), reinterpret_cast<const uint8_t*>(&g_chose[0]), reinterpret_cast<const uint8_t*>(&g_chose[0] + 1));
+        if (!send(m, true)) break;
+        g_chose.erase(g_chose.begin());
     }
     if (!g_ask.empty()) {
         std::vector<uint8_t> m(1, 'W');
@@ -557,6 +798,20 @@ bool FoesHear(uint64_t now, const std::vector<uint8_t>& note)
         }
         if (part[0].size() > 120 || part[1].size() > 90 || part[3].size() > 90 || g_bring.size() > 40) return true;
         g_bring.push_back({id, part[0], part[1], part[3], atoi(part[2].c_str()), atoi(part[4].c_str())});
+        return true;
+    }
+    if (note.size() == 1 + sizeof(FoeThrow) && note[0] == 'T') {
+        std::lock_guard<std::mutex> hold(g_lock);
+        FoeThrow t;
+        memcpy(&t, &note[1], sizeof t);
+        if (g_together && g_book) g_throws.Heard(t, now);
+        return true;
+    }
+    if (note.size() == 1 + sizeof(SisterChoice) && note[0] == 'C') {
+        std::lock_guard<std::mutex> hold(g_lock);
+        SisterChoice c;
+        memcpy(&c, &note[1], sizeof c);
+        if (g_together && g_book && g_choiceBegins && !g_sisters.Heard(c, now)) Log("sister: your friend's choice came after one here");
         return true;
     }
     if (note.empty() || (note[0] != 'F' && note[0] != 'H' && note[0] != 'A')) return false;
