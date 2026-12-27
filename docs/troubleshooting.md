@@ -41,6 +41,20 @@ The joining screen shows a code such as `BC-02`. A number after it, as in `BC-06
 | A door or wall keeps you from your friend | **GO TO FRIEND** in the pause menu. |
 | An enemy, or your friend, looks wrong on one screen | Note the time and what you saw, then report it as below. |
 
+## Antivirus warnings
+
+Some scanners flag `dinput8.dll` or the zip with a general name such as `Gen:Variant.Draftor`. That means it looks similar to
+something bad, not that it is a known virus. The mod loads into the game, changes how the game's functions run and connects to
+your friend, and programs like that are often flagged.
+
+- Only download it from [Releases](https://github.com/kyleb5/bioshock-remastered-coop/releases) or the mod's own Nexus Mods page.
+- The release notes give the SHA-256 of the zip. In PowerShell, `Get-FileHash` followed by the file's name shows yours; it has
+  to be the same.
+- You can read the source here and [build it yourself](building.md).
+- If CO-OP is missing from the menu, your antivirus may have removed `dinput8.dll`.
+
+Please do not switch off your antivirus for this. If you are not sure, do not install it.
+
 ## Reporting a bug
 
 Open an [issue](https://github.com/kyleb5/bioshock-remastered-coop/issues) with:

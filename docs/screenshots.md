@@ -41,7 +41,8 @@ A Big Daddy, frozen with Winter Blast.
 
 ![Lying on the floor with the words YOU ARE DOWN, the friend standing close by](images/down.jpg)
 
-At zero health you go down, and the bar shows how long is left.
+At zero health you go down, and the bar shows how long is left. The picture is from an older version: the first aid hint no
+longer appears while you are down.
 
 ![The friend kneeling down to help, with the words IS REVIVING YOU](images/revive.jpg)
 

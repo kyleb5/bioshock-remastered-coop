@@ -19,7 +19,8 @@ One player hosts from the main menu, the other joins with a password or a Steam 
 - **Shared finds.** Audio diaries, and plasmids and tonics you find lying around, go to both. Playing a diary plays it for both.
 - **Your own character.** Weapons, ammo, ADAM, money and loot are each player's own, and you get yours back when you rejoin.
 - **Little Sisters:** whoever chooses first, rescue or harvest, chooses for both. Both get the ADAM.
-- **Travelling together.** Whoever pulls the lever to another level takes both players along.
+- **Staying together.** Whoever pulls the lever to another level takes both players along. If a story scene starts while
+  you are far apart, you are brought to your friend. **GO TO FRIEND** in the pause menu does the same at any time.
 - **Down, not dead.** Your friend can pick you up; if nobody comes, you watch them for a while and then return.
 - **Your friend, visible.** A body with their weapon in hand, with their name, health and EVE above it. When they are out of
   view, an arrow points the way and shows the distance in metres.
@@ -60,10 +61,15 @@ One player hosts from the main menu, the other joins with a password or a Steam 
 
 **Whose save do we use?** The host's. The joining player keeps their own character for each host.
 
-**Can we play different versions of the mod?** No, the games refuse to connect.
+**Can we play different versions of the mod?** Use the same one. Versions that do not fit together refuse to connect.
 
-**Can we use other mods too?** Best not, except ones that only change looks or sound. See
+**Can we use other mods too?** We recommend not to. They can break co-op or crash the game. See
 [Using other mods](docs/installing.md#using-other-mods).
+
+**My antivirus complains. Is it safe?** Some scanners flag the mod with a general guess, not as a known virus, because it
+loads into the game and changes how it runs. See [Troubleshooting](docs/troubleshooting.md#antivirus-warnings).
+
+**Does it go online by itself?** Only through Steam, to connect you and your friend. It does not download or update anything.
 
 ## Documentation
 

@@ -29,8 +29,8 @@ You need Windows, the Visual Studio 2022 Build Tools (C++ for desktop, x86), Pyt
 The zip holds only `Build\Final\dinput8.dll` and `How to install.txt`. A build of your own will not be byte for byte the
 same as the released one, because the compiler writes the build time into it.
 
-The version is in `src/version.h`. Raise it whenever the messages between the two games change: players with different
-versions cannot connect.
+The version players see is `BSCOOP_VERSION` in `src/version.h`. Raise `BSCOOP_PROTOCOL` there whenever the messages between the
+two games change: only games with the same protocol number connect. 0.30 to 0.34 share one.
 
 ## What to rebuild
 

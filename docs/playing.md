@@ -12,7 +12,7 @@
 ![The co-op lobby, seen by the joining player](images/lobby.jpg)
 
 You can also start alone. A friend can join while you are playing, and appears next to you. In the pause menu,
-**INVITE FRIEND** invites someone later.
+**INVITE FRIEND** invites someone later. Once your friend is there, the same entry says **GO TO FRIEND**.
 
 ## Join a game
 
@@ -38,7 +38,15 @@ The host's level is sent to you, which can take a moment. If the host has not st
 ## Finding each other
 
 Your friend's name, health and EVE are above their head while you can see them. When they are out of view, an arrow
-points the way and shows the distance in metres. If something keeps you apart, choose **GO TO FRIEND** in the pause menu.
+points the way and shows the distance in metres. 
+You can split up. You are brought back together when:
+
+- one of you starts a story scene while the other is far away
+- one of you travels to another level
+- one of you chooses **GO TO FRIEND** in the pause menu, for example when a door has shut between you. Both the host and the
+  joining player have it. Close the menu and you are next to your friend.
+
+If your friend joins or leaves while your pause menu is open, open it again to get the right entry.
 
 ## Pausing and menus
 
@@ -53,10 +61,13 @@ open, the world goes on, but nothing hurts that player.
 3. If nobody comes, you watch your friend for 15 seconds, then return next to them.
 4. If you are both down, you both get up again after a few seconds.
 
+First aid kits do not work while you are down.
+
 ## Saves
 
 - **Only the host can save and load.** When the host loads a save, the friend comes along.
-- The joining player's own saves are never written to. They are also copied to `bscoop-saves` before joining.
+- The joining player's own saves are never written to. They are also copied to `bscoop-saves` before
+  joining. The first copy and the 10 newest are kept.
 - What the joining player's character carries is kept on their own PC, separately for each host, and given back when they rejoin.
 
 Something not working? See [Troubleshooting](troubleshooting.md).

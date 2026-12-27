@@ -61,11 +61,14 @@ the mod. When the game opens its menu file, the mod gives it that copy. The game
 The mod compares the parts of the game it depends on with what it expects, and switches a feature off if they differ. Errors
 inside a feature are caught where possible, so that the feature stops and not the game. Both are written to `bscoop.log`.
 
+The mod draws nothing until the game's own menu system is running, however long that takes. It also counts starts that never
+reach the main menu. After two in a row, the next start runs without the mod, so that the game can always be played.
+
 ## The source
 
 | Files in `src` | What they do |
 |---|---|
-| `dinput8_proxy` | loading, settings and the log |
+| `dinput8_proxy`, `logtext` | loading, settings, the log, and keeping names out of it |
 | `coop` | ties the parts together on every frame |
 | `session` | messages, version and password check, sending the level |
 | `lobby`, `steamlink`, `locallink` | Steam, and a stand-in for tests on one PC |
