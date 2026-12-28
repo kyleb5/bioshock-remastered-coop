@@ -48,6 +48,16 @@ int main()
     auto again = a.book.TakeNews(100);
     Check(again.size() == 3 && again[0].id == 8 && again[2].id == 10, "what could not be sent goes again, in order");
 
+    // The Little Sister dies in both games; what follows takes ten seconds and the
+    // friend's word waits for it. She is called again at once.
+    {
+        Side d, e;
+        const bool one = d.book.Starts(1, 1000, Cause::kEvent), two = e.book.Starts(1, 1040, Cause::kEvent);
+        Check(one && two && d.book.Crossed(1, 1050) && e.book.Crossed(1, 1060), "a death both games saw is one death, however long its script takes");
+        Check(!d.book.Crossed(1, 1070) && !d.book.Crossed(99, 1070), "and is counted off once");
+        Check(d.book.Starts(1, 20000, Cause::kEvent) && !e.book.Crossed(1, 20050) && e.book.Heard(1, 20050, Cause::kEvent), "the next death runs for both");
+    }
+
     // A lift button, used in turn. It used to swallow the other player's next press.
     g_cause = Cause::kAct;
     Side p, q;
@@ -95,6 +105,20 @@ int main()
           TravelMap("2-Fish eries").empty() && TravelMap("..\\1-Medical").empty() && TravelMap("1-Medical#" + std::string(200, 'a')).empty(), "anything else is not");
     Check(TravelIsIn("1-Medical", "1-medical.ShockPlayer") && !TravelIsIn("1-Medical", "1-MedicalTwo.X") && !TravelIsIn("", "x") && !TravelIsIn("2-Fisheries", ""), "whether that is where somebody is");
     Check(!strcmp(TravelPlace("4-recreation"), "Fort Frolic") && !strcmp(TravelPlace("7-BossFight"), "the next level"), "its name for the player");
+    // Fontaine's level on December 27: 104 s until the copy was there, then loading, then the key screen.
+    auto left = [](uint64_t copy, uint64_t loads, uint64_t menu, bool stuck) {
+        ArrivalWait w;
+        for (uint64_t t = 1000; ; t += 100) {
+            const uint64_t in = t - 1000;
+            const bool here = in >= copy + loads;
+            const int step = stuck ? 5 : in < copy ? static_cast<int>(in * 100 / copy) : here ? 300 : 200;
+            if (w.Over(t, 1000, here, step)) return in;
+            if (in >= copy + loads + menu) return static_cast<uint64_t>(0);   // both play
+        }
+    };
+    Check(!left(104000, 9000, 25000, false) && !left(300000, 60000, 25000, false), "the first one in waits as long as the other's level is still coming");
+    Check(left(104000, 9000, 1000000, false) == 143100, "and half a minute more for somebody who sits in a menu there");
+    Check(left(1000000, 0, 0, true) == 90100 && left(4000000, 0, 0, false) == 600100, "but not for somebody who is stuck, and never for good");
     printf("%d failures\n", failures);
     return failures != 0;
 }

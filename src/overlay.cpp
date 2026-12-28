@@ -679,7 +679,8 @@ void DrawHelp()
         y += Say(name, kButtonFont, who, mid, y, 34 * u, {0.86f, 0.70f, 0.40f}) + 8 * u;
         // The words are measured before the key is put beside them.
         g_fade = 0;
-        Say(word, kTextFont, L"HOLD TO REVIVE", mid, y, 27 * u, kPaper);
+        const wchar_t* const what = h.chamber ? L"HOLD TO BRING BACK" : L"HOLD TO REVIVE";
+        Say(word, kTextFont, what, mid, y, 27 * u, kPaper);
         Say(key, kTextFont, Wide(h.key), mid, y, 22 * u, kPaper);
         g_fade = 1;
         float plate = std::floor((std::max)(32 * u, key.image.w + 14 * u)), gap = 12 * u, all = plate + gap + word.image.w, x = std::floor(mid - all / 2);
@@ -689,16 +690,20 @@ void DrawHelp()
         Fill(x + rim, y + rim, plate - 2 * rim, tall - 2 * rim, {0.87f, 0.72f, 0.44f});
         Put(key.image, std::floor(x + (plate - key.image.w) / 2), std::floor(y + (tall - key.image.h) / 2), static_cast<float>(key.image.w),
             static_cast<float>(key.image.h), {0.12f, 0.08f, 0.04f});
-        Say(word, kTextFont, L"HOLD TO REVIVE", x + plate + gap + word.image.w / 2.0f, y + (tall - word.image.h) / 2, 27 * u, kPaper);
+        Say(word, kTextFont, what, x + plate + gap + word.image.w / 2.0f, y + (tall - word.image.h) / 2, 27 * u, kPaper);
         if (h.percent > 0) bar(y + tall + 14 * u, 260, 14, {1, 0.80f, 0.40f});
         return;
     }
     float y = g_height * 0.692f;  // between the game's own hints and its subtitles
     bool down = h.kind == HelpSign::Down;
-    y += Say(name, kTitleFont, down ? L"YOU ARE DOWN" : h.kind == HelpSign::Helped ? who + L" IS REVIVING YOU" : L"WATCHING " + who, mid, y,
+    y += Say(name, kTitleFont, down ? L"YOU ARE DOWN" : h.kind == HelpSign::Helped ? who + L" IS REVIVING YOU" : h.chamber ? who + L" IS BRINGING YOU BACK" : L"WATCHING " + who, mid, y,
              44 * u, down ? red : kGold) + 10 * u;
     if (h.kind != HelpSign::Watching) bar(y, 340, 14, down ? red : Colour{1, 0.80f, 0.40f});
-    else if (!h.held.empty()) Say(word, kButtonFont, Wide(h.held), mid, y, 26 * u, kPaper);
+    else {
+        static Line how;
+        if (!h.held.empty()) y += Say(word, kButtonFont, Wide(h.held), mid, y, 26 * u, kPaper) + 6 * u;
+        if (!h.chamber) Say(how, kTextFont, L"They can bring you back at a Vita-Chamber", mid, y, 22 * u, kPaper);
+    }
 }
 
 // The joining screen, an error, or a message, in the game's own look.
@@ -1187,7 +1192,7 @@ void DrawWay(const FriendTag& t, float shown)
             if (PaintArrow(arrow, size, std::cos(a), std::sin(a), colour)) painted = key;
         }
         Put(arrow, std::floor(x - size / 2.0f), std::floor(y - size / 2.0f), static_cast<float>(size), static_cast<float>(size));
-        if (t.metres >= 0) Say(metres, kButtonFont, std::to_wstring(t.metres) + L" M", x, on ? y - size / 2.0f - 23 * u : y + size / 2.0f + 2 * u, (on ? 17 : 20) * u, colour);
+        if (t.metres >= 0) Say(metres, kButtonFont, (t.place ? L"VITA-CHAMBER  " : L"") + std::to_wstring(t.metres) + L" M", x, on ? y - size / 2.0f - 23 * u : y + size / 2.0f + 2 * u, (on ? 17 : 20) * u, colour);
     }
     g_fade = was;
     g_context->VSSetShader(g_vs, nullptr, 0);
@@ -1208,7 +1213,7 @@ void DrawTag(const FriendTag& t)
     float x, y, depth;
     const bool on = OnScreen(t.camera, t.head, static_cast<float>(g_width) / g_height, x, y, depth) && depth <= 6000;
     const bool edge = !on || x < 0.0f || x > 1.0f || y < 0.0f || y > 1.02f;
-    if (edge) return t.metres >= 2 || t.life ? DrawWay(t, 1) : void();  // right beside one another there is nothing to find
+    if (edge) return t.metres >= 2 || t.life || t.place ? DrawWay(t, 1) : void();  // right beside one another there is nothing to find
     if (shown < 1) DrawWay(t, 1 - shown);
     if (shown <= 0) return;
     if (!TagReady(t)) return;
@@ -1726,8 +1731,9 @@ void OverlaySetHelp(const HelpSign& s)
     }
     if (g_helpKind.exchange(s.kind) == s.kind || !s.kind || ArtReady()) return;
     // Without the game's pictures it is said in plain words.
-    if (s.kind == HelpSign::Revive) OverlayNotice(("Hold " + s.key + " to revive " + s.name + ".").c_str());
+    if (s.kind == HelpSign::Revive) OverlayNotice(("Hold " + s.key + (s.chamber ? " to bring back " : " to revive ") + s.name + ".").c_str());
     else if (s.kind == HelpSign::Down) OverlayNotice("You are down. Your friend can revive you.");
+    else if (s.kind == HelpSign::Watching) OverlayNotice("You are out. Your friend can bring you back at a Vita-Chamber.");
 }
 
 void OverlaySetJoin(const JoinScreen& n)

@@ -182,6 +182,7 @@ struct FriendTag {
     uint8_t life = 0;         // see downed.h
     bool seen = true;         // nothing in the way; while down it shows regardless
     int metres = -1;          // how far away; below 0 is not shown
+    bool place = false;       // not the friend but a place to go to, at `head`
     bool elsewhere = false;   // in another part of the city: nothing to point at
     float head[3] = {};
     Camera camera = {};

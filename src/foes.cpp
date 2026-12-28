@@ -27,7 +27,7 @@ Field g_f[kFieldCount] = {{"Actor", "Level", 0}, {"LevelInfo", "PawnList", 0}, {
                           {"ShockAI", "OurAIArchetype", 0}, {"LevelInfo", "SpawningManager", 0}, {"ShockPawn", "SecurityBeaconEndTime", 0}, {"ShockPawn", "SecurityBeaconTriggeredTime", 0},
                           {"SecurityBot", "AntiGravityForcePercentage", 0}, {"SecurityBot", "ThrustPercentage", 0}, };
 uint32_t g_hackBit[3];             // of the turret, the camera and the Big Daddy
-enum { kTakeSimpleDamage, kRemoveHealth, kAddHealth, kBecomeAggressive, kSetLocation, kSetRotation, kSetHacked, kHackSucceeded, kHack, kStartAlarm, kStopAlarm, kProtect, kSetBurning, kSetFrozen, kSetBerserk, kSetShocked, kIsDormant, kUse, kFastTrace, kCameraMind, kEffect, kHackedEffect, kRepopulate, kSpawnAI, kNone, kDestroy, kGetSpeed, kSetSpeed, kMayChoose, kHands, kMayAct, kActChoose, kBegin, kFinish, kInterrupt, kSpawn, kPushBody, kHasAnim, kPlayAnim, kAnimOn, kAnimRuns, kAnimRate, kAnimEase, kPhysical, kSkipExit, kSetVent, kSetEscort, kSetHers, kGetHers, kStun, kShowMark, kPowerDown, kMotors, kStartAll, kFromVent, kAnimName, kAnimTime, kAnimSetTime, kAnimFlags, kAnimLength, kHerBar, kSisterMind, kAwake, kCalls };
+enum { kTakeSimpleDamage, kRemoveHealth, kAddHealth, kBecomeAggressive, kSetLocation, kSetRotation, kSetHacked, kHackSucceeded, kHack, kStartAlarm, kStopAlarm, kProtect, kSetBurning, kSetFrozen, kSetBerserk, kSetShocked, kIsDormant, kUse, kFastTrace, kCameraMind, kEffect, kHackedEffect, kRepopulate, kSpawnAI, kNone, kDestroy, kGetSpeed, kSetSpeed, kMayChoose, kHands, kMayAct, kActChoose, kBegin, kFinish, kInterrupt, kSpawn, kPushBody, kHasAnim, kPlayAnim, kAnimOn, kAnimRuns, kAnimRate, kAnimEase, kPhysical, kSkipExit, kSetVent, kSetEscort, kSetHers, kGetHers, kStun, kShowMark, kPowerDown, kMotors, kStartAll, kFromVent, kAnimName, kAnimTime, kAnimSetTime, kAnimFlags, kAnimLength, kHerBar, kSisterMind, kAwake, kEffectOff, kAfterWhom, kCalls };
 const char* const kCallNames[kCalls] = {"TakeSimpleDamage", "RemoveHealth", "AddHealth", "BecomeAggressive", "SetLocation", "SetRotation",
                                         "SetHacked", "OnHackSucceeded", "Hack", "StartAlarm", "StopAlarm",
                                         "BeginProtectingPlayer", "SetBurning", "SetFrozen", "SetBerserk", "SetShocked", "IsDormant", "Use", "FastTrace",
@@ -36,7 +36,7 @@ const char* const kCallNames[kCalls] = {"TakeSimpleDamage", "RemoveHealth", "Add
                                         "IsAnimationValid", "PlayAnimationOnChannelFlatEaseIn", "GetAnimationOnChannel", "IsAnimationHandleValid", "SetAnimationPlaybackRate", "FlatEaseOutAnimation",
                                         "BecomePhysical", "SetSkipExitFlag", "SetCurrentVent", "SetEscort", "SetCurrentGatherer", "GetCurrentGatherer", "BecomeStunned", "RetriggerSecurityBeaconEffect",
                                         "OnSecuritySystemInactive", "MotorsAreEnabled", "StartEverything", "SpawnGatherer",
-                                        "GetAnimationName", "GetAnimationCurrentTime", "SetAnimationCurrentTime", "GetAnimationFlags", "GetAnimationLength", "UpdateEscortedGathererHealth", "GetGathererCommanderAction", "SetNormalAILODOverrideTime"};
+                                        "GetAnimationName", "GetAnimationCurrentTime", "SetAnimationCurrentTime", "GetAnimationFlags", "GetAnimationLength", "UpdateEscortedGathererHealth", "GetGathererCommanderAction", "SetNormalAILODOverrideTime", "UnTriggerEffectEvent", "GetAttackTarget"};
 int g_call[kCalls];
 
 std::mutex g_lock;                 // everything below
@@ -47,7 +47,19 @@ bool g_ready = false, g_together = false, g_host = false;
 float g_kin[3];
 uint64_t g_togetherAt = 0;
 
-struct Who { uint64_t id; bool copies, big, fixed, ai, scripted, throws, bombs, sister, climbs, route; int machine;  uint32_t name; int suffix; };
+struct Who {
+    uint64_t id;
+    bool copies, big, fixed, ai, scripted, throws, bombs, sister, climbs, route;
+    int machine;
+    uint32_t name;
+    int suffix;
+    uint64_t followsUntil;
+    uint64_t attackUntil;
+    int stoppedBody, stoppedUpper;
+};
+std::atomic<uint32_t> g_combatPlayer{0};
+using DamageNotify = void(__thiscall*)(void*, const uint32_t*);
+DamageNotify g_nativeDamageNotify = nullptr;
 std::map<uint32_t, Who> g_who;     // by object; game thread
 
 enum { kGame, kManager, kAlarmOn, kAlarmTarget, kAlarmLeft, kAlarmBots, kAlarmCount, kAlarmFields };
@@ -75,7 +87,7 @@ uint64_t Hash(uint64_t h, const char* s)
     return (h ^ 255) * 1099511628211ull;
 }
 
-const Who& Look(uint32_t pawn)
+Who& Look(uint32_t pawn)
 {
     uint32_t cls = ClassOf(pawn);
     int suffix = NameSuffix(pawn), name = NameNumber(pawn);
@@ -84,6 +96,9 @@ const Who& Look(uint32_t pawn)
     char kind[96] = "", label[96] = "";
     NameText(NameNumber(cls), kind, sizeof kind);
     NameText(static_cast<int>(Get(pawn + g_f[kLabelAt].at)), label, sizeof label);
+    w.followsUntil = 0;
+    w.attackUntil = 0;
+    w.stoppedBody = w.stoppedUpper = 0;
     w.name = name;
     w.suffix = suffix;
     w.id = Hash(Hash(14695981039346656037ull, kind), label) + static_cast<uint64_t>(suffix) * kFoeStep;
@@ -253,6 +268,12 @@ void Order(uint32_t pawn, const Foe& f, const FoeOrder& o)
         if (g_call[kShowMark] > 0) ScriptCall(pawn, g_call[kShowMark], Code());
         Log("foes: number %d is marked for the bots by your friend, for %.1f s", NameSuffix(pawn), o.marked);
     }
+    if (o.provoke) {
+        // A scratch in this player's own name, as if they had hurt him themselves: he
+        // forgets it again the way he does in the game.
+        ScriptCall(pawn, g_call[kTakeSimpleDamage], Code().Byte(18).Float(1.0f).Float(1.0f).Object(PlayerObject()));
+        Log("foes: number %d was only after your friend, takes you on too", NameSuffix(pawn));
+    }
     if (o.anger) {
         Code c;
         ScriptCall(pawn, g_call[kBecomeAggressive], c);
@@ -283,7 +304,15 @@ int g_walksNext = 0;
 bool g_walksDone = false;
 std::map<uint32_t, int> g_acts;     // every name the game knows, by what the two games call it
 bool Deleted(uint32_t o);
-std::map<uint32_t, ActPlay> g_plays;
+struct ChannelPlay {
+    ActPlay play;
+    uint64_t id = 0;
+    uint32_t clip = 0;
+    int handle = 0;
+    float length = 0;
+    bool held = false;
+};
+std::map<uint32_t, ChannelPlay> g_plays, g_upperPlays;
 // One that only follows would walk where it wants to by itself and be drawn back, its legs
 // going and it getting nowhere. So its own walking takes it nowhere, and it is walked along.
 struct Slow { int own, suffix; float speed; };
@@ -291,6 +320,7 @@ std::map<uint32_t, Slow> g_slow;
 Field g_speedAt = {"Pawn", "GroundSpeed", 0};
 std::map<int, Gait> g_gaits;        // by kind
 std::map<uint32_t, Stride> g_strides;
+std::map<uint32_t, int> g_fades;     // and the last one that was let go
 
 int AskInt(uint32_t pawn, int call, const Code& c)
 {
@@ -334,34 +364,287 @@ float AskFloat(uint32_t pawn, int call, const Code& c)
 }
 
 // The move it makes now; walking about by itself is none.
-void ReadAct(uint32_t pawn, Foe& f)
+void ReadAct(uint32_t pawn, Foe& f, int channel = 0)
 {
-    const int on = AskInt(pawn, kAnimOn, Code().Int(0));
+    const int on = AskInt(pawn, kAnimOn, Code().Int(channel));
     if (!on || !(AskInt(pawn, kAnimRuns, Code().Int(on)) & 1)) return;
     const auto stride = g_strides.find(pawn);
-    if (stride != g_strides.end() && stride->second.handle == on) return;
+    if (!channel && stride != g_strides.end() && stride->second.handle == on) return;
+    // One of these on its way out is still not her own move. Told as one, the friend's game
+    // took it over, and she walked on in a straight line there.
+    const auto fades = g_fades.find(pawn);
+    if (!channel && fades != g_fades.end() && fades->second == on) return;
     char text[128];
     if (!NameText(AskInt(pawn, kAnimName, Code().Int(on)), text, sizeof text) || !_stricmp(text, "None")) return;
-    f.act = ActWord(text), f.actAt = AskFloat(pawn, kAnimTime, Code().Int(on)), f.actLoops = (AskInt(pawn, kAnimFlags, Code().Int(on)) & 8) != 0;
+    const float at = AskFloat(pawn, kAnimTime, Code().Int(on));
+    const bool loops = (AskInt(pawn, kAnimFlags, Code().Int(on)) & 8) != 0;
+    if (channel == 2) f.upper = ActWord(text), f.upperAt = at, f.upperLoops = loops;
+    else f.act = ActWord(text), f.actAt = at, f.actLoops = loops;
 }
 
-void Act(uint32_t pawn, const Foe& f, const FoeOrder& o)
+// The sound responses belong to the held weapon, not the pawn. Never
+// invoke the weapon's firing logic, spawn a projectile or change ammo.
+Field g_gunFields[] = {{"RangedAggressor", "RangedWeapon", 0}, {"Rosie", "RangedWeapon", 0}};
+uint32_t EnemyGun(uint32_t pawn)
 {
-    const auto it = g_plays.find(pawn);
-    const bool ended = !o.acts || f.health <= 0;
-    if (ended && it == g_plays.end()) return;
-    ActPlay& play = g_plays[pawn];
-    const ActPlay::Do go = ended ? (play.act && play.act == f.act && f.actLoops ? ActPlay::kEnd : ActPlay::kLeave)
-                                 : play.Step(o.act, o.actAt, o.actLoops, f.act, GetTickCount64(), f.big);
-    if (go == ActPlay::kEnd) AskInt(pawn, kAnimEase, Code().Int(AskInt(pawn, kAnimOn, Code().Int(0))).Float(0.2f));
-    if (ended) { g_plays.erase(pawn); return; }
-    if (go != ActPlay::kPlay) return;
-    const auto name = g_acts.find(o.act);
+    for (const Field& field : g_gunFields)
+        if (field.at && IsKind(pawn, field.owner)) return Get(pawn + field.at);
+    return 0;
+}
+
+bool MirroredGun(uint32_t gun)
+{
+    return gun && (IsKind(gun, "RangedAggressorPistolWeapon") || IsKind(gun, "SpawnedRangedAggressorPistolWeapon") ||
+                   IsKind(gun, "RangedAggressorMachineGun") || IsKind(gun, "RosieRangedWeapon") ||
+                   IsKind(gun, "RosieEliteRangedWeapon"));
+}
+enum { sShot, sBurst, sStop, sCount };
+const char* const kSoundNames[sCount] = {"FiredSound", "IsFiring", "UnTriggerEffectEvent"};
+int g_soundNames[sCount] = {};
+uint32_t g_gunBegins = 0;           // the function that starts a gun firing
+Field g_burstLeft[] = {{"Weapon", "BurstShotsRemaining", 0}};
+struct GunAudio {
+    uint64_t id = 0, seen = 0;
+    BurstTimer burst;
+    ShotCue cue;
+    uint32_t gun = 0, index = 0;
+    int name = 0, suffix = 0;
+};
+std::map<uint32_t, GunAudio> g_audio;
+bool g_endAudio = false;  // latched across a disconnect and rapid reconnect, under g_lock
+
+void StopBurst(GunAudio& a, uint32_t level)
+{
+    const uint32_t gun = a.gun;
+    a.gun = 0;
+    if (!gun || !level || ObjectAt(a.index) != gun || Get(gun + g_f[kLevel].at) != level || NameNumber(gun) != a.name ||
+        NameSuffix(gun) != a.suffix || Deleted(gun) || !IsKind(gun, "RangedAggressorMachineGun")) return;
+    const bool ok = ScriptCall(gun, g_soundNames[sStop], Code().Name(g_soundNames[sBurst]));
+#ifdef BSCOOP_VIEWTEST
+    Log("gunfx: %016llX stop IsFiring call=%d", static_cast<unsigned long long>(a.id), ok);
+#else
+    (void)ok;
+#endif
+}
+
+void ExpireAudio(uint32_t player, uint64_t now, bool all)
+{
+    if (g_audio.empty()) return;
+    const uint32_t level = player ? Get(player + g_f[kLevel].at) : 0;
+    for (auto it = g_audio.begin(); it != g_audio.end();) {
+        auto& a = it->second;
+        if (a.gun && a.burst.End(now, all)) {
+#ifdef BSCOOP_VIEWTEST
+            Log("foeguard: %016llX burst ended on %s", static_cast<unsigned long long>(a.id), all ? "disconnect/reset" : "timeout");
+#endif
+            StopBurst(a, level);
+        }
+        if (all || now - a.seen > 1000) it = g_audio.erase(it);
+        else ++it;
+    }
+}
+
+void GunSound(uint32_t pawn, const Foe& f, const FoeOrder& o, uint64_t now)
+{
+    static const uint32_t pistol = ActWord("PI_Fire"), alt = ActWord("PI_Fire_B"),
+                          smg = ActWord("smg_fire"), rivet = ActWord("MG_FireGun_Agg_mid");
+    const uint32_t clip = o.mirrorUpper && !o.kill && f.health > 0 ? o.upper : 0;
+    const bool burst = clip == smg;
+    if (!burst && clip != pistol && clip != alt && clip != rivet) {
+        auto it = g_audio.find(pawn);
+        if (it != g_audio.end()) {
+            if (it->second.gun) StopBurst(it->second, Get(pawn + g_f[kLevel].at));
+            it->second.cue.Start(0, 0, false, now);
+        }
+        return;
+    }
+    GunAudio& a = g_audio[pawn];
+    if (a.id != f.id) {
+        if (a.gun) StopBurst(a, Get(pawn + g_f[kLevel].at));
+        a = {};
+        a.id = f.id;
+    }
+    a.seen = now;
+    if (a.gun && !burst) StopBurst(a, Get(pawn + g_f[kLevel].at));
+    if (clip == a.cue.clip && o.upperSample == a.cue.phase) return;
+    const auto it = g_upperPlays.find(pawn);
+    const bool mirrored = it != g_upperPlays.end() && it->second.id == f.id && it->second.handle &&
+                          it->second.handle == AskInt(pawn, kAnimOn, Code().Int(2));
+    const bool native = !(g_nativeDamageNotify && g_gunBegins) && !mirrored && (f.upper == clip || ((clip == pistol || clip == alt) &&
+                                            (f.upper == pistol || f.upper == alt)));
+    if (!a.cue.Start(clip, o.upperSample, native, now)) return;
+    const uint32_t gun = EnemyGun(pawn);
+    const int event = g_soundNames[burst ? sBurst : sShot];
+    const bool valid = gun && !Deleted(gun) && Get(gun + g_f[kLevel].at) == Get(pawn + g_f[kLevel].at) &&
+        (burst ? IsKind(gun, "RangedAggressorMachineGun") : clip == rivet ?
+         (IsKind(gun, "RosieRangedWeapon") || IsKind(gun, "RosieEliteRangedWeapon")) :
+         (IsKind(gun, "RangedAggressorPistolWeapon") || IsKind(gun, "SpawnedRangedAggressorPistolWeapon")));
+    if (a.gun && a.gun == gun && valid) { a.burst.Shot(now); return; }
+    if (a.gun) StopBurst(a, Get(pawn + g_f[kLevel].at));
+    if (burst && valid && ObjectAt(a.index) != gun) a.index = ObjectIndex(gun);
+    const bool ok = valid && event > 0 && g_call[kEffect] > 0 &&
+                    (!burst || (g_soundNames[sStop] > 0 && ObjectAt(a.index) == gun && ScriptHas(gun, g_soundNames[sStop]))) &&
+                    ScriptCall(gun, g_call[kEffect], Code().Name(event));
+    if (burst && ok) {
+        a.gun = gun;
+        a.name = NameNumber(gun);
+        a.suffix = NameSuffix(gun);
+        a.burst.Shot(now);
+    }
+#ifdef BSCOOP_VIEWTEST
+    char kind[96] = "none";
+    if (gun) NameText(NameNumber(ClassOf(gun)), kind, sizeof kind);
+    Log("gunfx: %016llX %s %s clip=%08X valid=%d call=%d", static_cast<unsigned long long>(f.id),
+        kind, kSoundNames[burst ? sBurst : sShot], clip, valid, ok);
+#endif
+}
+
+// Only slow down a clip we started. A new shot can reuse the same name
+// without an intervening empty packet, so resume at its new phase.
+bool UpdatePose(uint32_t pawn, int channel, ChannelPlay& state, uint32_t want,
+                float at, bool loop, bool fresh)
+{
+    if (!state.handle || state.length <= 0) return false;
+    const bool same = fresh && want && want == state.clip && !loop;
+    const bool hold = same && HoldPose(at, state.length, loop);
+    if (!hold && !state.held) return false;
+    const int h = state.handle;
+    if (AskInt(pawn, kAnimOn, Code().Int(channel)) != h || !(AskInt(pawn, kAnimRuns, Code().Int(h)) & 1)) {
+        state.handle = 0;
+        state.held = false;
+        return false;
+    }
+    if (hold && !state.held) {
+        AskInt(pawn, kAnimRate, Code().Int(h).Float(0.001f));
+        AskInt(pawn, kAnimSetTime, Code().Int(h).Float((std::max)(0.0f, state.length - 0.005f)));
+    } else if (!hold) {
+        if (same) AskInt(pawn, kAnimSetTime, Code().Int(h).Float(at));
+        AskInt(pawn, kAnimRate, Code().Int(h).Float(1.0f));
+    }
+    state.held = hold;
+    return hold;
+}
+
+// The AI can install a fresh attack even while the pawn is being moved by
+// the peer. End that specific clip once. Do not keep resetting its blend.
+bool StopExtraAttack(uint32_t pawn, int channel, uint32_t clip, int handle)
+{
+    if (!clip || !handle) return false;
+    char text[128];
+    if (!NameText(AskInt(pawn, kAnimName, Code().Int(handle)), text, sizeof text) ||
+        ActWord(text) != clip || !AttackClip(text)) return false;
+    Who& w = g_who.at(pawn);
+    int& last = channel ? w.stoppedUpper : w.stoppedBody;
+    if (last != handle) {
+        last = handle;
+        w.attackUntil = GetTickCount64() + 1200;
+        AskInt(pawn, kAnimEase, Code().Int(handle).Float(0.015f));
+#ifdef BSCOOP_VIEWTEST
+        Log("foeguard: %016llX stopped local %s channel %d", static_cast<unsigned long long>(w.id), text, channel);
+#endif
+    }
+    return true;
+}
+
+// Weapon actions share the body with locomotion. Keep their handles separate
+// and release only the animation we installed when ownership or the scene changes.
+void UpperAction(uint32_t pawn, const Foe& f, const FoeOrder& o, uint64_t now)
+{
+    auto it = g_upperPlays.find(pawn);
+    if (it != g_upperPlays.end() && it->second.id != f.id) {
+        g_upperPlays.erase(it);
+        it = g_upperPlays.end();
+    }
+    const bool stopped = o.mirrorUpper && f.upper && f.upper != o.upper && !o.kill && f.health > 0 &&
+                         StopExtraAttack(pawn, 2, f.upper, AskInt(pawn, kAnimOn, Code().Int(2)));
+    if (!o.mirrorUpper || !o.upper || o.kill || f.health <= 0) {
+        if (it == g_upperPlays.end()) return;
+        if (it->second.held && f.health > 0 && !o.kill)
+            UpdatePose(pawn, 2, it->second, 0, 0, false, false);
+        const int handle = it->second.handle;
+        if (!stopped && handle && f.health > 0 && !f.acting && AskInt(pawn, kAnimOn, Code().Int(2)) == handle)
+            AskInt(pawn, kAnimEase, Code().Int(handle).Float(0.08f));
+        g_upperPlays.erase(it);
+        return;
+    }
+    ChannelPlay& state = g_upperPlays[pawn];
+    state.id = f.id;
+    if (UpdatePose(pawn, 2, state, o.upper, o.upperAt, o.upperLoops, true)) return;
+    const auto go = state.play.Step(o.upper, o.upperAt, o.upperLoops, f.upper, now, false);
+    if (go != ActPlay::kPlay && (f.upper != o.upper || std::fabs(o.upperAt - f.upperAt) < 0.18f)) return;
+    const auto name = g_acts.find(o.upper);
     if (name == g_acts.end() || !(AskInt(pawn, kHasAnim, Code().Name(name->second)) & 1)) return;
+    const float length = AskFloat(pawn, kAnimLength, Code().Name(name->second));
+    if (!CanMirror(o.upperAt, o.upperSample, length, o.upperLoops, o.mirrorUpper)) return;
+    int handle = 0;
+    if (go == ActPlay::kPlay) {
+        handle = AskInt(pawn, kPlayAnim, Code().Int(2).Name(name->second).Float(0.04f).Int(o.upperLoops ? 8 : 2));
+        if (handle) {
+            state.handle = handle;
+            state.clip = o.upper;
+            state.length = length;
+            if (UpdatePose(pawn, 2, state, o.upper, o.upperAt, o.upperLoops, true)) return;
+        }
+    } else if (state.play.CorrectPhase(o.upperAt, f.upperAt, length, o.upperLoops, now)) {
+        handle = AskInt(pawn, kAnimOn, Code().Int(2));
+    }
+    if (handle && (go != ActPlay::kPlay || o.upperAt > 0.025f))
+        AskInt(pawn, kAnimSetTime, Code().Int(handle).Float(ActPhase(o.upperAt, length, o.upperLoops)));
+}
+
+bool Act(uint32_t pawn, const Foe& f, const FoeOrder& o)
+{
+    auto it = g_plays.find(pawn);
+    if (it != g_plays.end() && it->second.id != f.id) {
+        g_plays.erase(it);
+        it = g_plays.end();
+    }
+    const bool ended = !o.acts || f.health <= 0 || o.kill;
+    if (ended && it == g_plays.end()) return false;
+    ChannelPlay& state = g_plays[pawn];
+    state.id = f.id;
+    if (f.health > 0 && !o.kill && UpdatePose(pawn, 0, state, o.act, o.actAt, o.actLoops,
+                                               !ended && o.recentBody)) return true;
+    ActPlay& play = state.play;
+    // What runs is not always known here: it is only read while she copies. A round one
+    // that was begun for the friend's game would go on for good.
+    bool round = play.act && play.act == f.act && f.actLoops;
+    if (ended && !round && state.handle && !o.kill && f.health > 0 && AskInt(pawn, kAnimOn, Code().Int(0)) == state.handle)
+        round = (AskInt(pawn, kAnimRuns, Code().Int(state.handle)) & 1) && (AskInt(pawn, kAnimFlags, Code().Int(state.handle)) & 8);
+    const ActPlay::Do go = ended ? (round ? ActPlay::kEnd : ActPlay::kLeave)
+                                 : play.Step(o.act, o.actAt, o.actLoops, f.act, GetTickCount64(), f.big);
+    const bool extra = !ended && o.recentBody && f.act && f.act != o.act;
+    if ((go == ActPlay::kEnd || extra) && !o.kill && f.health > 0) {
+        const int handle = AskInt(pawn, kAnimOn, Code().Int(0));
+        const bool stopped = extra && StopExtraAttack(pawn, 0, f.act, handle);
+        if (!stopped && handle && go == ActPlay::kEnd) AskInt(pawn, kAnimEase, Code().Int(handle).Float(0.2f));
+    }
+    if (ended) { g_plays.erase(pawn); return false; }
+    // A matching name alone is insufficient: both games may have started the
+    // same attack independently, or their looping animations may have drifted.
+    const bool matching = o.act && f.act == o.act;
+    if (go != ActPlay::kPlay && !matching) return false;
+    if (go != ActPlay::kPlay && std::fabs(o.actAt - f.actAt) < 0.18f) return true;
+    const auto name = g_acts.find(o.act);
+    if (name == g_acts.end() || !(AskInt(pawn, kHasAnim, Code().Name(name->second)) & 1)) return matching;
     const float lasts = AskFloat(pawn, kAnimLength, Code().Name(name->second));
-    if (!o.actLoops && lasts > 0 && o.actAt > lasts - 0.1f) return;
+    if (!CanMirror(o.actAt, o.bodySample, lasts, o.actLoops, o.recentBody)) return matching;
+    if (go != ActPlay::kPlay) {
+        if (play.CorrectPhase(o.actAt, f.actAt, lasts, o.actLoops, GetTickCount64())) {
+            const int handle = AskInt(pawn, kAnimOn, Code().Int(0));
+            if (handle) AskInt(pawn, kAnimSetTime, Code().Int(handle).Float(ActPhase(o.actAt, lasts, o.actLoops)));
+        }
+        return true;
+    }
     const int handle = AskInt(pawn, kPlayAnim, Code().Int(0).Name(name->second).Float(0.12f).Int(o.actLoops ? 8 : 2));
-    if (handle && o.actAt > 0.1f) AskInt(pawn, kAnimSetTime, Code().Int(handle).Float(o.actLoops && lasts > 0 ? std::fmod(o.actAt, lasts) : o.actAt));
+    if (handle) {
+        state.handle = handle;
+        state.clip = o.act;
+        state.length = lasts;
+        if (UpdatePose(pawn, 0, state, o.act, o.actAt, o.actLoops, o.recentBody)) return true;
+    }
+    if (handle && o.actAt > 0.1f) AskInt(pawn, kAnimSetTime, Code().Int(handle).Float(ActPhase(o.actAt, lasts, o.actLoops)));
+    return handle != 0;
 }
 
 void Stay(uint32_t pawn, bool on)
@@ -388,7 +671,7 @@ void AllWalk()
 
 void FindWalks(uint32_t player)
 {
-    if (g_walksFor != player) g_walksFor = player, g_walks.clear(), g_gaits.clear(), g_strides.clear(), g_acts.clear(), g_plays.clear(), g_slow.clear(), g_walksNext = 0, g_walksDone = false;
+    if (g_walksFor != player) g_walksFor = player, g_walks.clear(), g_gaits.clear(), g_strides.clear(), g_fades.clear(), g_acts.clear(), g_plays.clear(), g_slow.clear(), g_walksNext = 0, g_walksDone = false;
     const int count = NameCount();  // it grows as more is loaded
     const size_t had = g_walks.size();
     char text[128];
@@ -411,6 +694,7 @@ void Legs(uint32_t pawn, const Foe& f, float speed, Heading side)
     if (speed <= 0 || f.health <= 0) {
         if (it == g_strides.end()) return;
         if (AskInt(pawn, kAnimRuns, Code().Int(it->second.handle)) & 1) AskInt(pawn, kAnimEase, Code().Int(it->second.handle).Float(0.25f));
+        g_fades[pawn] = it->second.handle;
         g_strides.erase(it);
         return;
     }
@@ -436,27 +720,29 @@ void Legs(uint32_t pawn, const Foe& f, float speed, Heading side)
         NameText(g.name[kBackward][1][0], back, sizeof back), NameText(g.name[kLeftward][1][0], left, sizeof left);
         Log("foes: %s walks with %s, runs with %s, back with %s, left with %s", of, walk, run, back, left);
     }
+    const int body = AskInt(pawn, kAnimOn, Code().Int(0));
+    const bool busy = body && (AskInt(pawn, kAnimRuns, Code().Int(body)) & 1);
+    if (it != g_strides.end() && (!busy || body != it->second.handle)) {
+        g_strides.erase(it);
+        it = g_strides.end();
+        if (!f.copies) { g_book->WalkEnded(f.id); return; }
+    }
     bool fast = speed > kRunsFrom;
     if (it != g_strides.end()) {
-        if (!(AskInt(pawn, kAnimRuns, Code().Int(it->second.handle)) & 1)) {  // its own game has something else for it
-            g_strides.erase(it);
-            g_book->WalkEnded(f.id);
-            return;
-        }
         if (it->second.fast) fast = speed > kRunsFrom * 0.8f;
         if (it->second.fast == fast && it->second.side == side) {
-            AskInt(pawn, kAnimRate, Code().Int(it->second.handle).Float(GaitRate(speed)));
+            AskInt(pawn, kAnimRate, Code().Int(it->second.handle).Float(GaitRate(speed, fast)));
             return;
         }
-    } else if (f.angry) {  // in the middle of a blow or a shot: not cut short
-        const int busy = AskInt(pawn, kAnimOn, Code().Int(0));
-        if (busy && (AskInt(pawn, kAnimRuns, Code().Int(busy)) & 1)) return;
-    }
+    } else if (f.angry && busy) return;  // never cut short a blow or shot
     int name = known->second.name[side][f.angry][fast];
-    if (name < 0) name = known->second.name[kForward][f.angry][fast];
+    // Prefer the correct direction at another speed over a forward animation
+    // that would visibly run backward or sideways.
+    if (name < 0) name = known->second.name[side][f.angry][!fast];
     if (name < 0) return;
-    const int handle = AskInt(pawn, kPlayAnim, Code().Int(0).Name(name).Float(0.2f).Int(8));  // 8: over and over
-    if (!handle) { g_book->WalkEnded(f.id); return; }
+    const int handle = AskInt(pawn, kPlayAnim, Code().Int(0).Name(name).Float(f.copies ? 0.08f : 0.2f).Int(8));
+    if (!handle) { if (!f.copies) g_book->WalkEnded(f.id); return; }
+    AskInt(pawn, kAnimRate, Code().Int(handle).Float(GaitRate(speed, fast)));
     if (it == g_strides.end()) {
         static uint64_t said = 0;
         if (GetTickCount64() - said > 1000) said = GetTickCount64(), Log("foes: number %d is walked along, %.0f a second", NameSuffix(pawn), speed);
@@ -555,7 +841,7 @@ void Match(uint32_t player, uint32_t level, uint64_t now)
         uint32_t best = 0;
         float least = 1e30f;
         for (auto& p : g_who) {
-            const bool sisters = p.second.sister && (missing[i].states & kIsSister);  // whatever the vents called them
+            const bool sisters = p.second.sister && (missing[i].states & kIsSister) && !(missing[i].flags & kAngry);  // whatever the vents called them
             if (!(sisters || SameKindOfFoe(p.second.id, missing[i].id)) || NameNumber(p.first) != static_cast<int>(p.second.name) || NameSuffix(p.first) != p.second.suffix) continue;
             const Foe* f = nullptr;
             for (const Foe& x : g_foes) if (x.id == p.second.id) f = &x;
@@ -604,7 +890,7 @@ void Match(uint32_t player, uint32_t level, uint64_t now)
             NameText(static_cast<int>(Get(p.first + g_f[kLabelAt].at)), label, sizeof label);
             char kind[96] = "";
             NameText(NameNumber(ClassOf(p.first)), kind, sizeof kind);
-            if (*label && _stricmp(label, "None") && _stricmp(label, kind)) continue;  // one a script made: it may wait for it
+            if (!Wanderer(label, kind)) continue;  // one a script made: it may wait for it
             uint32_t seen = 1;
             ScriptCall(player, g_call[kFastTrace], Code().Vector(f.at), &seen);
             if (seen) continue;
@@ -894,6 +1180,7 @@ uint64_t g_ventAt = 0;
 bool g_ventOurs = false;
 std::vector<uint32_t> g_ventNow;              // called from by this player; game thread
 std::vector<std::string> g_ventTell;
+std::string g_ventLast;                       // where the last one came out, called by either player
 std::vector<std::pair<std::string, uint64_t>> g_ventDo;  // and since when it waits
 // She stands and waves when her own game's player is further off than this. For her the
 // friend counts just as much: with either of the two by her side she walks on in both games,
@@ -902,7 +1189,8 @@ const float kNeverWaits = 1000000.0f;
 // Crawling through a door or out of a vent. Told to wait in the middle of it, or moved, she
 // would never finish it and stand there for good.
 const uint32_t kCrawls = 3;
-struct Waits { float own; uint64_t at; };
+const float kWaitsNow = 1.0f;  // and for the friend's one, who is not as far yet
+struct Waits { float own; uint64_t at; bool holds; };
 std::map<uint32_t, Waits> g_waits;            // sisters who walk on for the friend, and the distance the game set
 
 float* WaitsAt(uint32_t sister)
@@ -918,7 +1206,7 @@ void WaitAgain()
     for (const auto& w : g_waits) {
         if (!w.second.own || Deleted(w.first) || !IsKind(w.first, "PlayerEscortedGatherer")) continue;
         float* at = WaitsAt(w.first);
-        if (at && *at == kNeverWaits) *at = w.second.own;
+        if (at && (*at == kNeverWaits || *at == kWaitsNow)) *at = w.second.own;
     }
     g_waits.clear();
 }
@@ -935,14 +1223,14 @@ void WaitForEither(uint32_t sister, uint64_t now)
     float* at = WaitsAt(sister);
     if (!at) return;
     float x[3] = {}, far2 = 0;
-    if (*at != kNeverWaits) w.own = *at;      // also when the level has changed it
+    if (*at != kNeverWaits && *at != kWaitsNow) w.own = *at;      // also when the level has changed it
     if (!(w.own > 0) || !Peek(x, sister + g_f[kLocationAt].at, sizeof x)) return;
     for (int i = 0; i < 3; ++i) far2 += (x[i] - g_kin[i]) * (x[i] - g_kin[i]);
     const float most = w.own * (*at == kNeverWaits ? 1.0f : 0.8f);
-    const float to = crawls || far2 < most * most ? kNeverWaits : w.own;
+    const float to = crawls ? kNeverWaits : w.holds ? kWaitsNow : far2 < most * most ? kNeverWaits : w.own;
     if (*at == to) return;
     *at = to;
-    Log("sister: %s", crawls ? "crawls, nobody makes her wait" : to == kNeverWaits ? "walks on, your friend is with her" : "waits for you, your friend is not near her");
+    Log("sister: %s", crawls ? "crawls, nobody makes her wait" : to == kWaitsNow ? "waits, your friend's is not as far yet" : to == kNeverWaits ? "walks on, your friend is with her" : "waits for you, your friend is not near her");
 }
 // The friend is gone: nobody is walked along any more.
 void StopWalks()
@@ -953,12 +1241,78 @@ void StopWalks()
     g_strides.clear();
 }
 bool Lives(uint32_t pawn) { return pawn && ClassOf(pawn) && !Deleted(pawn) && IsKind(pawn, "Pawn") && GetF(pawn + g_f[kHealthAt].at) > 0; }
+// Which vents may be called from is settled by each game's own story, and one can be
+// behind: then there was a way on for one player only. While nobody is walked along, a
+// vent that is open in one game is open in the other as well.
+std::string VentName(uint32_t vent)
+{
+    char path[128] = "", kind[96] = "";
+    PathText(vent, path, sizeof path), NameText(NameNumber(ClassOf(vent)), kind, sizeof kind);
+    return std::string(kind) + " " + std::to_string(NameSuffix(vent)) + " " + path;
+}
+void Light(uint32_t vent, bool on)
+{
+    static const char* const kLight[] = {"QuestLightOn"};
+    int light[1] = {};
+    FindNameNumbers(kLight, 1, light);
+    const int call = g_call[on ? kEffect : kEffectOff];
+    if (light[0] > 0 && call > 0) ScriptCall(vent, call, Code().Name(light[0]));
+}
+void OpenVents(uint32_t player, bool walks, uint64_t now)
+{
+    struct Seen { int name, suffix; uint64_t openAt, toldAt; };
+    static std::map<uint32_t, Seen> vents;
+    static uint32_t foundFor = 0;
+    static uint64_t next = 0;
+    if (!g_vent[vMay].at || !g_mayCall) return;
+    if (foundFor != player) {
+        foundFor = player, next = now + 1000;
+        vents.clear();
+        const uint32_t level = Get(player + g_f[kLevel].at);
+        for (uint32_t i = 0; i < 400000; ++i) {
+            const uint32_t o = ObjectAt(i);
+            if (o && ClassOf(o) && IsKind(o, "GathererVent") && Get(o + g_f[kLevel].at) == level) vents[o] = {NameNumber(o), NameSuffix(o), 0, 0};
+        }
+    }
+    if (now < next) return;
+    next = now + 500;
+    for (auto& v : vents) {
+        Seen& s = v.second;
+        const bool there = !Deleted(v.first) && NameNumber(v.first) == s.name && NameSuffix(v.first) == s.suffix &&
+                           (Get(v.first + g_vent[vMay].at) & g_mayCall);
+        if (there && walks) {
+            // One is out already, here or there: nobody calls another.
+            if (!s.openAt) s.openAt = now;
+            if (now - s.openAt < 4000) continue;
+            s.openAt = 0;
+            *reinterpret_cast<uint32_t*>(static_cast<uintptr_t>(v.first + g_vent[vMay].at)) &= ~g_mayCall;
+            Light(v.first, false);
+            Log("sister: vent number %d is shut, one is out already", s.suffix);
+            continue;
+        }
+        const bool open = there && !walks;
+        if (!open) { s.openAt = 0; continue; }
+        if (!s.openAt) s.openAt = now, s.toldAt = 0;
+        if (now - s.openAt < 4000 || (s.toldAt && now - s.toldAt < 10000) || g_ventTell.size() > 20) continue;
+        s.toldAt = now;
+        g_ventTell.push_back("+" + VentName(v.first));  // an older version does not know the vent "+..." and leaves it
+    }
+}
+void OpenVent(const std::string& what)
+{
+    const size_t a = what.find(' '), b = a == std::string::npos ? a : what.find(' ', a + 1);
+    const uint32_t vent = b == std::string::npos ? 0 : FindNumbered(what.substr(1, a - 1).c_str(), what.substr(b + 1).c_str(), atoi(what.c_str() + a + 1));
+    if (!vent || !IsKind(vent, "GathererVent") || !g_vent[vMay].at || !g_mayCall) return;
+    uint32_t& bits = *reinterpret_cast<uint32_t*>(static_cast<uintptr_t>(vent + g_vent[vMay].at));
+    if (bits & g_mayCall) return;
+    bits |= g_mayCall;
+    Light(vent, true);
+    Log("sister: vent number %d can be called from, as in your friend's game", NameSuffix(vent));
+}
 void Vents(uint32_t player, const std::vector<uint32_t>& pawns)
 {
     for (uint32_t v : g_ventNow) {
-        char path[128] = "", kind[96] = "";
-        PathText(v, path, sizeof path), NameText(NameNumber(ClassOf(v)), kind, sizeof kind);
-        g_ventTell.push_back(std::string(kind) + " " + std::to_string(NameSuffix(v)) + " " + path);
+        g_ventTell.push_back(g_ventLast = VentName(v));
         Log("sister: called from a vent by you");
     }
     g_ventNow.clear();
@@ -988,9 +1342,14 @@ void Vents(uint32_t player, const std::vector<uint32_t>& pawns)
     std::vector<std::pair<std::string, uint64_t>> later;
     for (const auto& call : g_ventDo) {
         const std::string& what = call.first;
+        if (what[0] == '+') {
+            if (!hers && !Lives(Get(player + g_vent[vEscorted].at))) OpenVent(what);
+            continue;
+        }
         const size_t a = what.find(' '), b = a == std::string::npos ? a : what.find(' ', a + 1);
         const uint32_t vent = b == std::string::npos ? 0 : FindNumbered(what.substr(0, a).c_str(), what.substr(b + 1).c_str(), atoi(what.c_str() + a + 1));
         if (!vent || !IsKind(vent, "GathererVent") || !g_vent[vInside].at || !g_vent[vEscorted].at || g_call[kFromVent] <= 0) { Log("sister: the vent your friend called one from is not here"); continue; }
+        g_ventLast = what;
         if (hers || Lives(Get(player + g_vent[vEscorted].at)) || Lives(Get(vent + g_vent[vInside].at))) {
             // The one before her may only just be dying here.
             if (now - call.second < 4000) later.push_back(call);
@@ -1008,6 +1367,77 @@ void Vents(uint32_t player, const std::vector<uint32_t>& pawns)
         hers = made[0];
     }
     g_ventDo.swap(later);
+    // One is walked along in the friend's game for a while, and none is here: she comes
+    // out here too, where she did there, so that this game's story goes on with her.
+    const bool here = hers || Lives(Get(player + g_vent[vEscorted].at));
+    static const uint64_t kKind = Hash(Hash(14695981039346656037ull, "SpawnedPlayerEscortedGatherer"), "PlayerEscortedGatherer");
+    static uint64_t since = 0, asked = 0;
+    bool there = false;
+    for (const FoeReport& m : g_book->Missing(now, 1000)) there |= SameKindOfFoe(m.id, kKind);
+    if (here || !there) since = 0;
+    else if (!since) since = now;
+    else if (now - since > 5000 && now - asked > 15000 && !g_ventLast.empty() && g_ventDo.empty()) {
+        asked = now;
+        Log("sister: one is out in your friend's game and none here");
+        g_ventDo.push_back({g_ventLast, now});
+    }
+    OpenVents(player, here || there || !g_ventDo.empty(), now);
+}
+
+// Called from the game thread, including inside ScriptCall with g_lock held.
+// Consult the last frame's decision without taking that lock a second time.
+bool FoeFollows(uint32_t source)
+{
+    const uint32_t player = g_combatPlayer.load();
+    if (!source || !player || player != PlayerObject() || source == player) return false;
+    const auto it = g_who.find(source);
+    if (it == g_who.end()) return false;
+    const Who& w = it->second;
+    return w.followsUntil > GetTickCount64() && w.name == static_cast<uint32_t>(NameNumber(source)) &&
+           w.suffix == NameSuffix(source) && Get(source + g_f[kLevel].at) == Get(player + g_f[kLevel].at);
+}
+
+// UAnimNotify_InitiateDamage's native virtual method. The first word of
+// its context is the actor, as read by the original method before it
+// resolves the damage initiator. Leave non-gun notifications alone.
+static void __fastcall OnDamageNotify(void* self, void*, const uint32_t* context)
+{
+    uint32_t actor = 0;
+    if (context) Peek(&actor, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(context)), 4);
+    uint32_t pawn = actor;
+    // Some damage initiators are the weapon itself. Resolve it only through
+    // a current follower's equipped weapon reference.
+    if (actor && IsKind(actor, "Weapon") && MirroredGun(actor)) {
+        pawn = 0;
+        for (const auto& entry : g_who) {
+            if (FoeFollows(entry.first) && EnemyGun(entry.first) == actor) {
+                pawn = entry.first;
+                break;
+            }
+        }
+    }
+    if (FoeFollows(pawn) && MirroredGun(EnemyGun(pawn))) {
+#ifdef BSCOOP_VIEWTEST
+        Log("foeguard: stopped follower shot notify %016llX", static_cast<unsigned long long>(g_who.at(pawn).id));
+#endif
+        return;
+    }
+    g_nativeDamageNotify(self, context);
+}
+
+// A follower's gun is not to start by itself: its shot has a sound, a flash and a
+// move of its own, and cutting only the move short makes the gun fire its next shot at once.
+bool FoesSkip(uint32_t function, uint32_t self)
+{
+    if (!function || function != g_gunBegins || !MirroredGun(self)) return false;
+    for (const auto& entry : g_who) {
+        if (!FoeFollows(entry.first) || EnemyGun(entry.first) != self) continue;
+#ifdef BSCOOP_VIEWTEST
+        Log("foeguard: gun of a follower not started %016llX", static_cast<unsigned long long>(entry.second.id));
+#endif
+        return true;
+    }
+    return false;
 }
 
 void FoesBegins(uint32_t function, uint32_t self, uint32_t locals)
@@ -1057,12 +1487,16 @@ void FoesPrepare(bool together, bool host, const float kin[3], bool friendDown)
         if (g_b[kDamager].at) g_bombBegins = FindObject("Function", "ShockGame.ShockProjectile.PostBeginPlay");
         FindFields(g_c, kChoiceFields);
         FindFields(&g_speedAt, 1);
+        FindFields(g_gunFields, 2);
         const uint32_t settled = FindObject("BoolProperty", "ShockAI.Gatherer.HasBeenSavedOrPacified");
         if (g_c[kTarget].at && g_c[kSettledAt].at && settled && Peek(&g_settled, settled + 0x9C, 4) && g_settled)
             g_choiceBegins = FindObject("Function", "ShockGame.ShockPlayer.BeginExorcisingGatherer");
         if (!g_choiceBegins) Log("sister: not where expected, each player chooses for their own");
         if (!g_bombBegins) Log("foes: bombs not found, each game throws its own");
         g_damaged = FindObject("Function", "ShockGame.ShockPawn.OnDamaged");
+        FindFields(g_burstLeft, 1);
+        g_gunBegins = g_burstLeft[0].at ? FindObject("Function", "ShockGame.Weapon.BeginFiring") : 0;
+        Log("foeguard: gun start watched=%d", g_gunBegins != 0);
         static const char* const kBits[] = {"ShockAI.Turret.bIsHacked", "ShockAI.SecurityCamera.bIsHacked", "ShockAI.Protector.bProtectingPlayer"};
         for (int i = 0; i < 3; ++i) {
             uint32_t flag = FindObject("BoolProperty", kBits[i]);
@@ -1072,6 +1506,7 @@ void FoesPrepare(bool together, bool host, const float kin[3], bool friendDown)
     static uint32_t named = 0;
     if (player && named != player) {
         named = player, FindNameNumbers(kCallNames, kCalls, g_call);
+        FindNameNumbers(kSoundNames, sCount, g_soundNames);
         FindFields(g_vent, vFields);
         for (int i = 0; i < vWatched; ++i) g_ventWatch[i] = FindObject("Function", kVentWatch[i]);
         for (auto& bit : {std::make_pair("ShockAI.GathererVent.bPlayerCanSpawn", &g_mayCall)}) {
@@ -1082,6 +1517,8 @@ void FoesPrepare(bool together, bool host, const float kin[3], bool friendDown)
     std::lock_guard<std::mutex> hold(g_lock);
     g_ready = player && g_f[kStateAt].at && g_f[kPawnList].at && g_call[kTakeSimpleDamage] > 0;
     if (!together || player != g_forPlayer || !g_book || g_host != host) {
+        g_combatPlayer = 0;
+        g_endAudio = true;
         if (together || g_book) g_book.reset(together ? new FoeBook(host) : nullptr);
         g_lookAgain = true, g_visitThere = 0, g_visitHeard = false;
         static uint32_t visits = 0;
@@ -1091,10 +1528,13 @@ void FoesPrepare(bool together, bool host, const float kin[3], bool friendDown)
             Log("foes: a new count of hits, %08X", g_visit);
         }
         g_foes.clear();
+        g_upperPlays.clear();
+        g_plays.clear();
         g_alarm.Forget();
         g_sisters = SisterBook();
         g_chose.clear();
         g_ventTell.clear(), g_ventDo.clear();
+        if (player != g_forPlayer) g_ventLast.clear();
         g_alarmDo = AlarmBook::kNothingToDo;
         g_forPlayer = player;
         g_host = host;
@@ -1106,10 +1546,29 @@ void FoesPrepare(bool together, bool host, const float kin[3], bool friendDown)
 
 void FoesFrame(float seconds)
 {
+    static bool triedNotify = false;
+    if (!triedNotify) {
+        triedNotify = true;
+        auto base = reinterpret_cast<uint8_t*>(GetModuleHandleW(nullptr));
+        // Verified from the class RTTI vtable (slot 0xe8) and disassembly.
+        // Complete instructions, no relative operands in the trampoline.
+        static const uint8_t entry[] = {0x55, 0x8b, 0xec, 0x83, 0xe4, 0xf8, 0x8b, 0x45, 0x08, 0x83, 0xec, 0x0c};
+        uint32_t slot = 0;
+        if (Peek(&slot, reinterpret_cast<uint32_t>(base + 0x1106614), 4) &&
+            slot == reinterpret_cast<uint32_t>(base + 0x22d2c0))
+            g_nativeDamageNotify = reinterpret_cast<DamageNotify>(Detour(base + 0x22d2c0, entry, sizeof entry, reinterpret_cast<void*>(&OnDamageNotify)));
+        Log("foeguard: native gun notify=%d", g_nativeDamageNotify != nullptr);
+    }
     std::lock_guard<std::mutex> hold(g_lock);
     uint32_t player = PlayerObject();
     uint64_t now = GetTickCount64();
+    if (g_endAudio) {
+        ExpireAudio(player, now, true);
+        g_endAudio = false;
+    }
     if (!g_ready || !g_together || !g_book || player != g_forPlayer || now - g_togetherAt > 2000) {
+        g_combatPlayer = 0;
+        ExpireAudio(player == g_forPlayer ? player : 0, now, true);
         if (player != g_forPlayer) g_quiet.clear(), g_bombs.clear();  // another level: they are gone
         ShotsBack();
         if (player && player == g_forPlayer) BotRoom(player, 0);
@@ -1121,6 +1580,7 @@ void FoesFrame(float seconds)
         return;
     }
     PlayerState me = {};
+    ExpireAudio(player, now, false);
     if (!PlayerNow(me)) return;
     uint32_t level = Get(player + g_f[kLevel].at), list[2] = {};
     if (!level || !Peek(list, level + g_f[kPawnList].at, sizeof list) || list[1] > 2000) return;
@@ -1129,6 +1589,7 @@ void FoesFrame(float seconds)
     std::vector<uint32_t> pawns(list[1]);
     if (pawns.empty() || !Peek(pawns.data(), list[0], list[1] * 4)) return;
     if (g_who.size() > 3000 || g_lookAgain) g_who.clear(), g_lookAgain = false;
+    g_combatPlayer = player;
     // The game takes the dead off its list at once; look at those a little longer.
     static std::map<uint32_t, uint64_t> listed;
     static uint32_t listedFor = 0, lastFor = 0;
@@ -1170,7 +1631,7 @@ void FoesFrame(float seconds)
     float time = GetF(level + g_f[kTime].at);
     for (uint32_t p : pawns) {
         if (!p || p == player) continue;
-        const Who& w = Look(p);
+        Who& w = Look(p);
         if (!w.ai && !w.sister) continue;
         const bool gone = Deleted(p);  // for the book only; nothing may be done to it
         Foe f;
@@ -1213,11 +1674,54 @@ void FoesFrame(float seconds)
         f.cowers = f.route && g_c[kScaredBy].at && Get(p + g_c[kScaredBy].at);
         f.own = BossOwn(p), f.boss = BossIs(p);
         f.copies = w.copies, f.big = w.big;
+        f.bouncer = IsKind(p, "Bouncer");
+        f.daddy = w.machine == 4;
+        if (f.daddy && f.angry && f.health > 0) {
+            const uint32_t after = static_cast<uint32_t>(AskInt(p, kAfterWhom, Code()));
+            f.afterAny = after != 0, f.afterMe = after == player;
+        }
+        f.attackIntent = w.attackUntil > now;
         if ((f.copies || f.cowers) && f.angry && f.health > 0) ReadAct(p, f);
+        if (f.copies && f.angry && !f.acting && f.health > 0 && !gone) ReadAct(p, f, 2);
         const auto by = g_byOthers.find(p);
         if (by != g_byOthers.end()) f.byOthers = by->second, g_byOthers.erase(by);
+        if (!gone && !w.sister && g_book->SomebodyNew(f, now)) {
+            // Another number, far from those the game gives. The other game may come to
+            // another one; Match brings the two together.
+            uint64_t id = f.id;
+            for (int i = 0; i < 50 && g_book->Knows(id); ++i) id += 1000 * kFoeStep;
+            f.id = g_who[p].id = id;
+            Log("foes: number %d is somebody new with the name of a dead one", w.suffix);
+        }
         FoeOrder o = g_book->Step(f, me.location, g_kin, now, seconds);
+        if (w.route) g_waits[p].holds = o.waits;
+        if (o.idleHandover) Log("foeguard: idle leader handover %016llX to %s", static_cast<unsigned long long>(f.id), o.followsUntil ? "guest" : "host");
+        w.followsUntil = gone ? 0 : o.followsUntil;
+        // What is left of a burst it had begun while it still led.
+        if (w.followsUntil > now && g_gunBegins && f.health > 0) {
+            const uint32_t gun = EnemyGun(p);
+            if (gun && MirroredGun(gun) && !Deleted(gun)) {
+                int* left = reinterpret_cast<int*>(static_cast<uintptr_t>(gun + g_burstLeft[0].at));
+                if (*left > 0) *left = 0;
+            }
+        }
+        if (!o.acts || o.act == f.act || !f.act) w.stoppedBody = 0;
+        if (!o.mirrorUpper || o.upper == f.upper || !f.upper) w.stoppedUpper = 0;
         if (gone) { g_foes.push_back(f); continue; }
+#ifdef BSCOOP_VIEWTEST
+        // Sample before applying the order so a clip immediately overridden by
+        // the engine doesn't count as a match. One row per enemy per 40 ms.
+        if (f.copies && f.angry && f.health > 0) {
+            static std::map<uint64_t, uint64_t> sampled;
+            uint64_t& lastSample = sampled[f.id];
+            if (now - lastSample >= 40) {
+                lastSample = now;
+                Log("anim: %016llX %s body=%08X/%.3f want=%08X/%.3f upper=%08X/%.3f want=%08X/%.3f fresh=%d",
+                    static_cast<unsigned long long>(f.id), o.acts ? "follows" : "local",
+                    f.act, f.actAt, o.act, o.actAt, f.upper, f.upperAt, o.upper, o.upperAt, o.mirrorUpper ? 1 : 0);
+            }
+        }
+#endif
         if (w.sister) {
             o.kill = o.anger = o.push = o.hack = o.turn = false, o.health = -1, o.states = 0;
             if (g_book->ReadyThere(f, now)) {
@@ -1230,8 +1734,14 @@ void FoesFrame(float seconds)
         if (w.machine == 3 && g_f[kBotsMost].at) friends += g_book->FriendsBot(f) || (o.hack && !f.hacked) || (o.turn && f.off);
         if ((o.hack || o.turn) && w.machine == 3) BotRoom(player, friends);
         Order(p, f, o);
-        if (f.copies || f.route) Act(p, f, o), Stay(p, o.stay && !o.kill && f.health > 0);
-        if (!w.machine || w.machine == 4) Legs(p, f, o.kill ? 0 : o.walk, o.side);
+        const bool bodyPlaying = (f.copies || f.route) && Act(p, f, o);
+        if (f.copies || f.route) Stay(p, o.stay && !o.kill && f.health > 0);
+        if (bodyPlaying) g_strides.erase(p); // channel 0 was taken over by the action
+        else if (!w.machine || w.machine == 4) Legs(p, f, o.kill ? 0 : o.walk, o.side);
+        if (f.copies) {
+            GunSound(p, f, o, now);
+            UpperAction(p, f, o, now);
+        }
 #ifdef BSCOOP_VIEWTEST
         {   // where everybody is, for the two logs to be held against each other
             static uint64_t next = 0, beat = 0;
@@ -1249,14 +1759,17 @@ void FoesFrame(float seconds)
             }
         }
         if (f.copies && f.health > 0) {  // is it going the way it looks?
-            struct Seen { float at[2]; uint64_t when; };
+            struct Seen { float at[2]; uint64_t when; uint64_t id; unsigned stalled; };
             static std::map<uint32_t, Seen> seen;
             Seen& s = seen[p];
+            if (s.id != f.id) s = {};
             if (now - s.when >= 100) {
                 const float dx = f.at[0] - s.at[0], dy = f.at[1] - s.at[1], pace = std::hypot(dx, dy) / ((now - s.when) * 0.001f);
                 const int off = static_cast<int16_t>(static_cast<int>(std::atan2(dy, dx) * 10430.378f) - f.yaw) / 182;
                 char text[96] = "walks";
                 const int on = AskInt(p, kAnimOn, Code().Int(0));
+                if (s.when && o.stay && o.move && !o.kill && pace > 40 && (!on || !(AskInt(p, kAnimRuns, Code().Int(on)) & 1)))
+                    Log("glide: %d follows, speed %.0f walk %.0f side %d want %08X, no active body clip", w.suffix, pace, o.walk, static_cast<int>(o.side), o.act);
                 if (on) NameText(AskInt(p, kAnimName, Code().Int(on)), text, sizeof text);
                 for (int ch = 1; !on && ch < 12; ++ch) {
                     const int h = AskInt(p, kAnimOn, Code().Int(ch));
@@ -1266,7 +1779,12 @@ void FoesFrame(float seconds)
                     snprintf(text + strlen(text), sizeof text - strlen(text), "|%d:%s", ch, one);
                 }
                 if (s.when && pace > (f.angry ? 150 : 40)) Log("way: %d %s, %.0f a second, %d degrees off, %s %.1f, want %08X walk %.0f own %.0f", w.suffix, f.angry ? o.acts ? "follows" : "leads" : o.stay ? "calm-follows" : "calm-leads", pace, off, text, f.actAt, o.act, o.walk, GetF(p + g_speedAt.at));
-                s = {{f.at[0], f.at[1]}, now};
+                const auto stride = g_strides.find(p);
+                const bool stepping = s.when && now - s.when < 250 && o.stay && pace > 40 &&
+                    on && stride != g_strides.end() && stride->second.handle == on;
+                const unsigned stalled = stepping && AskFloat(p, kAnimTime, Code().Int(on)) < 0.04f ? s.stalled + 1 : 0;
+                if (stalled == 3) Log("glide: %d follows, speed %.0f, stride repeatedly near frame zero (%s)", w.suffix, pace, text);
+                s = {{f.at[0], f.at[1]}, now, f.id, stalled};
             }
         }
 #endif
@@ -1289,6 +1807,7 @@ void FoesFrame(float seconds)
         if (o.move) l.movedAt = now;
         if (w.machine == 4 && g_book->StillTheirs(f, now)) KeepFollowing(p);
         if (f.hacked) Shots(p, w.machine, g_book->ShotsCount(f, me.location, g_kin));
+        f.attackIntent = w.attackUntil > now;
         g_foes.push_back(f);
     }
     BotRoom(player, friends);
@@ -1353,6 +1872,24 @@ void FoesTalk(uint64_t now, const NoteSender& send)
         send(m, false);
     }
     g_answer.clear();
+    static uint64_t nextUpper = 0;
+    static uint32_t upperSequence = 0;
+    if (now >= nextUpper) {
+        nextUpper = now + 40;
+        ++upperSequence;
+        std::vector<uint8_t> packet(1, 'j');
+        for (const Foe& f : g_foes) {
+            UpperReport r;
+            if (!g_book->UpperFor(f, upperSequence, r)) continue;
+            if (packet.size() + sizeof r > 1024) {
+                send(packet, false);
+                packet.resize(1);
+            }
+            const auto bytes = reinterpret_cast<const uint8_t*>(&r);
+            packet.insert(packet.end(), bytes, bytes + sizeof r);
+        }
+        if (packet.size() > 1) send(packet, false);
+    }
     if (now >= nextReport) {
         nextReport = now + 100;
         std::vector<FoeReport> all = g_book->Reports(g_foes);
@@ -1427,7 +1964,7 @@ bool FoesHear(uint64_t now, const std::vector<uint8_t>& note)
     }
     if (note.size() > 3 && note.size() < 300 && note[0] == 'E') {
         std::lock_guard<std::mutex> hold(g_lock);
-        if (g_together && g_ventDo.size() < 4) g_ventDo.push_back({std::string(note.begin() + 1, note.end()), GetTickCount64()});
+        if (g_together && g_ventDo.size() < 24) g_ventDo.push_back({std::string(note.begin() + 1, note.end()), GetTickCount64()});
         return true;
     }
     if (note.size() == 1 + sizeof(SisterChoice) && note[0] == 'C') {
@@ -1436,6 +1973,16 @@ bool FoesHear(uint64_t now, const std::vector<uint8_t>& note)
         memcpy(&c, &note[1], sizeof c);
         if (g_together && g_book && g_choiceBegins && !g_sisters.Heard(c, now)) Log("sister: your friend's choice came after one here");
         else Log("sister: your friend chose to %s, just now", c.harvest ? "harvest" : "rescue");
+        return true;
+    }
+    if (!note.empty() && note[0] == 'j') {
+        std::lock_guard<std::mutex> hold(g_lock);
+        if (!g_together || !g_book || note.size() > 1024 || (note.size() - 1) % sizeof(UpperReport)) return true;
+        for (size_t i = 1; i < note.size(); i += sizeof(UpperReport)) {
+            UpperReport r;
+            memcpy(&r, &note[i], sizeof r);
+            g_book->TakeUpper(r, now);
+        }
         return true;
     }
     if (note.empty() || (note[0] != 'F' && note[0] != 'H' && note[0] != 'A')) return false;

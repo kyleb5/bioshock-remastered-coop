@@ -2,6 +2,24 @@
 
 Both players need the same version.
 
+## 0.40
+
+- Going down: nobody returns by themselves any more. If your friend does not reach you in time, you watch them until they
+  bring you back at a Vita-Chamber. With both of you out, you both come back at one, as in the game alone.
+- Levels start together. If one of you is still loading, the other waits, also before Fontaine. Nobody is put into the
+  lift shaft while the lift is still at the other end.
+- Little Sisters in Proving Grounds: when she dies, she dies in both games, and the next one comes out of the vent for
+  both, whoever calls her, with her health bar. The same vents are open for both, the attackers come in both games, and
+  she walks instead of jumping to where your friend sees her.
+- Enemies that follow your friend's game move, aim and attack the way they do there, and you hear their guns. They can no
+  longer hurt you with a blow your friend's game never made.
+- A Bouncer or Rosie no longer stands still for long when the fight moves from one player to the other.
+- Point Prometheus: the glass door stays shut as the story wants.
+- The reminder about Little Sisters left behind no longer pops up for the other player as well.
+- An enemy that wanders off and disappears in one game goes in the other one too.
+
+Does not work together with older versions, so both players have to update.
+
 ## 0.39
 
 - Photos count for both players: research points, damage bonuses, tonics and the achievements for it. Photos the host took

@@ -11,6 +11,11 @@ using NoteSender = std::function<bool(const std::vector<uint8_t>& note, bool rel
 void FoesPrepare(bool together, bool host, const float friendAt[3], bool friendDown);
 void FoesFrame(float seconds);
 void FoesBeforeSave();
+bool FoeFollows(uint32_t source);
+inline float PlayerHitHealth(float before, float after, bool follower)
+{
+    return follower && before > 0 && after < before ? before : after;
+}
 void FoesBegins(uint32_t function, uint32_t self, uint32_t locals);  // game thread, as each script function starts
 void FoesTalk(uint64_t now, const NoteSender& send);
 bool FoesHear(uint64_t now, const std::vector<uint8_t>& note);  // false if it is not about them
@@ -22,6 +27,7 @@ bool BossOwn(uint32_t pawn);   // it is him, and right now each game has its own
 bool BossOver();                                           // the last fight is won, the ending plays
 bool BossNeedle();                                         // this player is draining him
 bool BossIs(uint32_t pawn);
+bool FoesSkip(uint32_t function, uint32_t self);  // the same; true: a following enemy's gun does not start
 bool BossUse(uint32_t function, uint32_t self);  // game thread, as each script function starts; true: skip it
 void BossTalk(uint64_t now, const NoteSender& send);
 bool BossHear(uint64_t now, const std::vector<uint8_t>& note);
@@ -62,7 +68,7 @@ bool FlightHear(const std::vector<uint8_t>& note);
 int FlightTrails(struct Streak* out, int most);       // any thread
 
 // A player out of health waits for the friend instead of dying; see downed.h.
-void DownedPrepare(bool present, const float at[3], const int turn[3], uint8_t life, bool stopped);
+void DownedPrepare(bool present, bool host, const float at[3], const int turn[3], uint8_t life, bool stopped);
 void DownedFrame(float seconds, bool inSight);  // inSight: nothing between the player and the friend
 bool DownedUse(uint32_t function);  // game thread, as each script function starts; true: skip it
 bool DownedMayHelp();               // the friend is down and within reach
@@ -76,7 +82,9 @@ void DownedHolding(uint8_t weapon);
 uint8_t DownedLife();                                      // for the friend to know
 int DownedHelpDone();               // percent of helping them up; 0 while the use key is not held
 bool DownedWatchClose();            // watching from so near that the friend's body would fill the view
-bool DownedBack();                                         // once: this player came back beside the friend
+bool DownedChamber(float at[3]);    // the friend is out; the nearest Vita-Chamber to bring them back at. False: none
+bool DownedAtChamber();             // DownedMayHelp is about the chamber
+bool DownedFetched();               // watching, and the friend is at a chamber with the key held
 
 // What a friend carries in the host's game, kept for the next time; see bag.h.
 void BagFolder(const wchar_t* folder);
@@ -104,6 +112,7 @@ uint32_t FindNumbered(const char* cls, const char* path, int suffix);  // the ob
 bool TravelBegins(uint32_t function, uint32_t level, uint32_t locals);
 
 // The level's scripts: doors, quests, scenes, whatever a player sets off.
+bool FloorBelow(const float at[3]);  // something to stand on there, in this game
 void StoryPrepare(bool together, const float friendAt[3], int friendYaw);
 bool ThingsSettled();  // both have been in this level for a while
 // The friend's game has all that was found until now. For the one who arrives in it:

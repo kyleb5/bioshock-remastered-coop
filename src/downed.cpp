@@ -19,7 +19,7 @@ constexpr uint32_t kHealth = 0x57C, kMaxHealth = 0x774;                         
 constexpr uint32_t kForward = 0x5C0, kStrafe = 0x5C8, kUp = 0x5CC, kBits = 0x594;  // of its controller
 
 std::mutex g_lock;             // the friend, as last told
-bool g_present = false, g_stopped = false;
+bool g_present = false, g_stopped = false, g_host = false;
 float g_kinAt[3];
 int g_kinTurn[3];
 uint8_t g_kinLife = 0;
@@ -31,7 +31,7 @@ bool g_topUp = false;          // hit while still protected
 Shelter g_shelter;
 float g_giveBack = 0;          // hit while a screen was open: the health to have again
 std::atomic<uint8_t> g_life{0};
-std::atomic<bool> g_guard{false}, g_back{false};
+std::atomic<bool> g_guard{false}, g_inside{false}, g_atChamber{false}, g_fetched{false};
 std::atomic<float> g_helpFor{0};  // seconds the use key has been held over the friend
 std::atomic<bool> g_mayHelp{false}, g_useHeld{false}, g_watchClose{false};
 uint32_t g_use = 0, g_useStopped = 0;  // the game's own actions, whatever key they are on
@@ -41,19 +41,25 @@ std::vector<uint32_t> g_keys;  // the actions someone lying on the floor cannot 
 
 // The game's names for what is used below, and where it keeps things.
 enum { kLowerHands, kRaiseHands, kCan, kLowering, kStateOf, kNoHands, kCease, kDrop, kContainer, kShut,
-       kEffectOn, kEffectOff, kByScript, kKnockedOut, kKnockedOutFx, kIsDown, kHide, kShow, kPhotoSeen, kDriver, kHintsOf, kClearHint, kNone, kWords };
+       kEffectOn, kEffectOff, kByScript, kKnockedOut, kKnockedOutFx, kIsDown, kHide, kShow, kPhotoSeen, kDriver, kHintsOf, kClearHint, kNone,
+       kCanHere, kClosest, kComeBack, kDie, kDressed, kConsole, kArrived, kClosed, kOpening, kPlay, kGoto, kWords };
 const char* const kWordText[kWords] = {
     "StartScriptedHandAnimationSequence", "StopScriptedHandAnimationSequence", "CanExecuteAction", "PlayScriptedHandAnimation",
     "GetStateName", "HandsOffscreen", "CeaseFiring", "DropObject", "GetCurrentContainer", "CloseContainer",
     "TriggerEffectEvent", "UnTriggerEffectEvent", "ScriptTrigger", "KnockedOutWakeUp", "KnockedOutWakeUpFX",
     "PlayingScriptedHandAnimation", "Hide", "Show", "FinishedPhotoDisplay",
-    "GetGameDriver", "GetTrainingMessageManager", "ClearTrainingMessage", "None"};
+    "GetGameDriver", "GetTrainingMessageManager", "ClearTrainingMessage", "None",
+    "CanResurrectHere", "GetClosestStation", "ResurrectShockPlayer", "PrepareToDie", "PrepareToResurrect", "ConsoleCommand",
+    "ResurrectedPlayer", "DoorClosed", "DoorOpening", "PlayAnimationOnChannel", "GotoState"};
 int g_word[kWords];
-enum { kHandsAt, kScriptedAt, kLevelAt, kGlowsAt, kClockAt, kHeightAt, kNoHintsAt, kUnhurtAt, kStandsOnAt, kWhereAt, kPlaces };
+enum { kHandsAt, kScriptedAt, kLevelAt, kGlowsAt, kClockAt, kHeightAt, kNoHintsAt, kUnhurtAt, kStandsOnAt, kWhereAt,
+       kLevelOfAt, kOpenNameAt, kMovesAt, kPlaces };
 Field g_place[kPlaces] = {{"ShockPawn", "Hands", 0}, {"Hands", "CurrentlyExecutingScriptedHandAnimationSequence", 0},
                           {"Actor", "Level", 0}, {"LevelInfo", "GlowModifiers", 0}, {"LevelInfo", "TimeSeconds", 0},
                           {"Actor", "CollisionHeight", 0}, {"ShockPlayerController", "SuppressTrainingMessages", 0},
-                          {"Controller", "bGodMode", 0}, {"Actor", "Base", 0}, {"Actor", "Location", 0}};
+                          {"Controller", "bGodMode", 0}, {"Actor", "Base", 0}, {"Actor", "Location", 0},
+                          {"Actor", "XLevel", 0}, {"BaseResurrectionStation", "OpenAnimationName", 0},
+                          {"BaseResurrectionStation", "CurrentAnimationHandle", 0}};
 uint32_t g_scriptedBit = 0, g_noHintsBit = 0;
 uint32_t g_quiet = 0;          // the controller, while this file keeps the game's hints away
 
@@ -72,14 +78,34 @@ float g_fellAt[3];
 uint32_t g_fellOn = 0, g_unhurtBit = 0, g_unhurt = 0;  // a lift, perhaps; the controller, while nothing can hurt it
 float g_fellOnAt[3];
 
+// The Vita-Chambers of this level.
+std::vector<uint32_t> g_chambers;
+uint32_t g_in = 0;             // the one this player stands in and has not opened yet
+float g_chamberAt[3];          // under g_lock: where the friend can be brought back
+bool g_chamberSet = false;
+
 float& Number(uint32_t object, uint32_t at) { return *reinterpret_cast<float*>(static_cast<uintptr_t>(object + at)); }
 
 // The game has just taken damage off a pawn's health and is about to see whether
 // it has any left.
-void __cdecl HealthChanged(uint32_t pawn)
+void __cdecl HealthChanged(uint32_t pawn, uint32_t source, float before)
 {
-    if (!g_guard || pawn != g_forPlayer || pawn != PlayerObject()) return;
+    if (!pawn || pawn != PlayerObject()) return;
     float& health = Number(pawn, kHealth);
+    // Restore only this damage call's loss, before testing for a lethal hit.
+    // Other hits in the same frame have their own before value and source.
+    const bool follower = FoeFollows(source);
+    const float allowed = PlayerHitHealth(before, health, follower);
+#ifdef BSCOOP_VIEWTEST
+    if (source && health < before) {
+        char kind[96] = "unknown";
+        NameText(NameNumber(ClassOf(source)), kind, sizeof kind);
+        Log("foeguard: %s %s_%d hp %.1f raw %.1f allowed %.1f", follower ? "blocked" : "passed",
+            kind, NameSuffix(source), before, health, allowed);
+    }
+#endif
+    health = allowed;
+    if (!g_guard || pawn != g_forPlayer) return;
     const float kept = g_shelter.After(health, GetTickCount64());
     if (g_book.state != LifeBook::Up) {
         health = 1;
@@ -101,9 +127,13 @@ __declspec(naked) void AtHealth()
     __asm {
         pushfd
         pushad
+        // At the existing health check, the game's saved health is [ebp-28h]
+        // and the attacking pawn is the third argument.
+        push dword ptr [ebp-28h]
+        push dword ptr [ebp+10h]
         push ebx
         call HealthChanged
-        add esp, 4
+        add esp, 12
         popad
         popfd
         jmp dword ptr [g_healthOn]
@@ -244,14 +274,104 @@ void Unhurt(bool on)
 
 void PutAt(uint32_t player, const float at[3]) { ScriptCall(player, g_calls[2], Code().Vector(at).Bool(true)); }
 
-void Return(uint32_t player)
+void Return(uint32_t player, bool back = true)
 {
     Unhurt(false);
     CameraFrom(nullptr);
     if (!g_away) return;
-    PutAt(player, g_fellAt);
+    if (back) PutAt(player, g_fellAt);
     std::lock_guard<std::mutex> hold(g_lock);
     g_away = false;
+}
+
+// ---- Vita-Chambers ----
+
+float Far(const float a[3], const float b[3])
+{
+    float all = 0;
+    for (int i = 0; i < 3; ++i) all += (a[i] - b[i]) * (a[i] - b[i]);
+    return std::sqrt(all);
+}
+
+// The nearest to `at`, 0 with none within `most`. `works`: only one the game itself would use now.
+uint32_t Chamber(const float at[3], bool works, float most = 1e9f, float* where = nullptr)
+{
+    uint32_t best = 0;
+    if (!g_place[kWhereAt].at) return 0;
+    for (uint32_t c : g_chambers) {
+        float x[3];
+        if (!Peek(x, c + g_place[kWhereAt].at, sizeof x)) continue;
+        const float far_ = Far(x, at);
+        if (far_ >= most || (works && !Ask(c, g_word[kCanHere]))) continue;
+        most = far_, best = c;
+        if (where) memcpy(where, x, sizeof x);
+    }
+    return best;
+}
+
+void Console(const char* line)
+{
+    uint32_t text[64] = {};
+    if (const uint32_t controller = PlayerController()) ScriptCall(controller, g_word[kConsole], Code().Text(line), text);
+}
+
+// Out of this chamber, by the game's own way of doing it: half dressed for dying, no health,
+// then its own function, which puts the player inside with the doors shut.
+bool ComeBackAt(uint32_t player, uint32_t chamber)
+{
+    if (!chamber || g_word[kComeBack] < 0 || !ScriptHas(player, g_word[kDie]) || !ScriptHas(player, g_word[kDressed])) return false;
+    const float before = Number(player, kHealth);
+    Call(player, g_word[kDie]);
+    Number(player, kHealth) = 0;
+    if (Ask(chamber, g_word[kComeBack], Code().Object(player).Object(chamber))) {
+        g_in = chamber;
+        return true;
+    }
+    Number(player, kHealth) = before;
+    Call(player, g_word[kDressed]);
+    Log("down: the Vita-Chamber would not take the player");
+    return false;
+}
+
+// Inside until the door is opened, or until something else took the player away. Then the
+// keys, of which only the one for the door works in there, are given back.
+void Inside(const PlayerState& me)
+{
+    if (!g_in) return;
+    float x[3];
+    const bool there = Peek(x, g_in + g_place[kWhereAt].at, sizeof x);
+    if (there && static_cast<int>(Ask(g_in, g_word[kStateOf])) != g_word[kClosed]) {
+        Log("down: out of the Vita-Chamber");
+        g_in = 0;
+    } else if (!there || Far(x, me.location) > 220) {
+        Log("down: taken out of the Vita-Chamber");
+        Console("POPINPUTCONTEXT InResurrectionStation");
+        g_in = 0;
+    }
+}
+
+// What the friend's chamber does in their game, seen in this one.
+void KinInside(uint8_t life, const float kin[3])
+{
+    static uint8_t before = 0;
+    static uint32_t in = 0;
+    if (life == before) return;
+    if (life == kLifeInside) {
+        in = Chamber(kin, false, 400);
+        if (in) ScriptCall(in, g_word[kEffectOn], Code().Name(g_word[kArrived]));
+    } else if (before == kLifeInside && in) {
+        const uint32_t c = in;
+        in = 0;
+        bool known = false;
+        for (uint32_t one : g_chambers) known = known || one == c;
+        if (known && c != g_in && g_place[kOpenNameAt].at && g_place[kMovesAt].at && static_cast<int>(Ask(c, g_word[kStateOf])) == g_word[kClosed]) {
+            constexpr int kThenPause = 4;
+            const uint32_t moves = Ask(c, g_word[kPlay], Code().Int(0).Name(static_cast<int>(Read(c + g_place[kOpenNameAt].at))).Int(kThenPause));
+            *reinterpret_cast<uint32_t*>(static_cast<uintptr_t>(c + g_place[kMovesAt].at)) = moves;
+            ScriptCall(c, g_word[kGoto], Code().Name(g_word[kOpening]));
+        }
+    }
+    before = life;
 }
 
 // One frame on the floor or watching. `me` is where the body is; it becomes where they fell.
@@ -360,7 +480,7 @@ bool DownedPlace(float at[3])
 }
 void DownedBeforeSave() { DownedHints(false), Unhurt(false); }
 
-uint8_t DownedLife() { uint8_t life = g_life; return life ? life : g_mayHelp && g_useHeld ? kLifeHelping : 0; }
+uint8_t DownedLife() { uint8_t life = g_life; return life ? life : g_inside ? kLifeInside : g_mayHelp && g_useHeld ? kLifeHelping : 0; }
 bool DownedMayHelp() { return g_mayHelp; }
 int DownedHelpDone()
 {
@@ -368,15 +488,22 @@ int DownedHelpDone()
     return !g_useHeld ? 0 : part >= 0.99f ? 99 : 1 + static_cast<int>(part * 98);
 }
 bool DownedWatchClose() { return g_watchClose; }
-bool DownedBack() { return g_back.exchange(false); }
+bool DownedAtChamber() { return g_atChamber; }
+bool DownedFetched() { return g_fetched; }
+bool DownedChamber(float at[3])
+{
+    std::lock_guard<std::mutex> hold(g_lock);
+    if (g_chamberSet) memcpy(at, g_chamberAt, sizeof g_chamberAt);
+    return g_chamberSet;
+}
 
-void DownedPrepare(bool present, const float at[3], const int turn[3], uint8_t life, bool stopped)
+void DownedPrepare(bool present, bool host, const float at[3], const int turn[3], uint8_t life, bool stopped)
 {
     uint32_t player = PlayerObject();
     static uint32_t looked = 0;
     static int calls[4];
     static uint32_t move = 0, jump = 0, use = 0, stop = 0, bit = 0, hints = 0, unhurt = 0;
-    static std::vector<uint32_t> keys;
+    static std::vector<uint32_t> keys, chambers;
     static int word[kWords];
     static Field place[kPlaces];
     if (player && player != looked) {
@@ -398,6 +525,14 @@ void DownedPrepare(bool present, const float at[3], const int turn[3], uint8_t l
         memcpy(place, g_place, sizeof place);
         FindFields(place, kPlaces);
         keys = FindKeys();
+        chambers.clear();
+        if (const uint32_t inLevel = place[kLevelOfAt].at ? Read(player + place[kLevelOfAt].at) : 0) {
+            for (uint32_t i = 0; i < 400000; ++i) {
+                const uint32_t o = ObjectAt(i);
+                if (o && IsKind(o, "BaseResurrectionStation") && Read(o + place[kLevelOfAt].at) == inLevel) chambers.push_back(o);
+            }
+        }
+        Log("down: %u Vita-Chambers in this level", static_cast<unsigned>(chambers.size()));
         if (!bit || !place[kHandsAt].at || !place[kGlowsAt].at || keys.size() < 10)
             Log("down: hands %X, bit %X, glows %X, %u actions; not all as expected", place[kHandsAt].at, bit, place[kGlowsAt].at,
                 static_cast<unsigned>(keys.size()));
@@ -418,7 +553,9 @@ void DownedPrepare(bool present, const float at[3], const int turn[3], uint8_t l
     memcpy(g_word, word, sizeof g_word);
     if (place[0].at) memcpy(g_place, place, sizeof g_place);
     if (g_keys != keys) g_keys = keys;
+    if (player && player == looked && g_chambers != chambers) g_chambers = chambers;
     g_present = present;
+    g_host = host;
     g_stopped = stopped;
     g_kinLife = life;
     g_toldAt = GetTickCount64();
@@ -488,6 +625,7 @@ void DownedFrame(float seconds, bool inSight)
         if (!g_healthOn) Log("down: this game build is not the one the mod knows; dying stays as it is");
     }
     bool present, stopped;
+    bool host;
     uint8_t kinLife;
     float kin[3];
     PlayerState me = {};
@@ -497,6 +635,7 @@ void DownedFrame(float seconds, bool inSight)
         std::lock_guard<std::mutex> hold(g_lock);
         present = g_present && GetTickCount64() - g_toldAt < 2000;
         stopped = g_stopped;
+        host = g_host;
         kinLife = g_kinLife;
         memcpy(kin, g_kinAt, sizeof kin);
     }
@@ -511,11 +650,29 @@ void DownedFrame(float seconds, bool inSight)
         g_view = FloorView();
         g_lowered = 0;
         g_unseen = g_hazy = false;
+        g_in = 0;
+        g_inside = g_fetched = false;
         CameraFrom(nullptr);
         std::lock_guard<std::mutex> hold(g_lock);
-        g_away = false;
+        g_away = g_chamberSet = false;
+        g_chambers.clear();  // of the level before; told anew for this one
     }
     g_guard = present && g_healthOn;
+    if (here) Inside(me);
+    g_inside = g_in != 0;
+    if (here && present) KinInside(kinLife, kin);
+    // The friend is out: where they can be brought back.
+    static uint64_t looksAt = 0;
+    static float chamber[3];
+    static bool found = false, any = true;
+    if (here && GetTickCount64() >= looksAt) {
+        looksAt = GetTickCount64() + 500;
+        found = present && kinLife == kLifeWatching && g_book.state == LifeBook::Up && Chamber(me.location, true, 1e9f, chamber);
+        any = g_book.state == LifeBook::Up || Chamber(me.location, true) != 0;
+        std::lock_guard<std::mutex> hold(g_lock);
+        g_chamberSet = found;
+        if (found) memcpy(g_chamberAt, chamber, sizeof chamber);
+    }
     bool may = here && present && !stopped && LifeDown(kinLife) && g_book.state == LifeBook::Up && !PauseWanted() && inSight;
     if (may) {
         Camera eye = {};
@@ -523,6 +680,14 @@ void DownedFrame(float seconds, bool inSight)
         may = CameraNow(eye) && (WithinReach(me.location, eye.rotation[1], eye.rotation[0], kin) ||
                                  (GhostMiddle(lies) && WithinReach(me.location, eye.rotation[1], eye.rotation[0], lies)));
     }
+    bool fetch = found && here && present && !stopped && kinLife == kLifeWatching && g_book.state == LifeBook::Up && !g_in && !PauseWanted();
+    if (fetch) {
+        Camera eye = {};
+        const float at[3] = {chamber[0], chamber[1], me.location[2]};  // its middle may be at its foot
+        fetch = CameraNow(eye) && std::fabs(chamber[2] - me.location[2]) < 200 && WithinReach(me.location, eye.rotation[1], eye.rotation[0], at);
+    }
+    g_atChamber = fetch;
+    may = may || fetch;
     if (!may) g_useHeld = false;  // looked away: press again
     // Counted here too, so that the bar follows the key and not the connection.
     g_helpFor = g_useHeld ? g_helpFor + seconds : 0;
@@ -539,6 +704,8 @@ void DownedFrame(float seconds, bool inSight)
         Log("down: out of health, waiting for the friend");
     }
     if (g_book.state == LifeBook::Up) {
+        if (g_in && g_book.safe < 1) g_book.safe = 1;  // nothing reaches in there
+        g_fetched = false;
         g_book.Step(seconds, present, 0, false);  // the protection after getting up runs out
         g_life = 0;
         if (g_topUp) g_topUp = false, Heal(player);
@@ -555,22 +722,42 @@ void DownedFrame(float seconds, bool inSight)
         Lie(player, me, seconds);
         return;
     }
-    LifeBook::Event e = g_book.Step(stopped ? 0 : seconds, present, kinLife, kinLife == kLifeHelping);
+    LifeBook::Event e = g_book.Step(stopped ? 0 : seconds, present, kinLife, kinLife == kLifeHelping, any);
+    g_fetched = g_book.state == LifeBook::Watching && g_book.help > 0;
     if (e == LifeBook::StartsWatching) {
         g_eyeSet = false;
         Log("down: nobody came; watching the friend");
     } else if (e != LifeBook::None) {
-        static const char* const kHow[] = {"", "", "", "helped up", "back beside the friend", "both were down, both get up", "alone now, up"};
+        static const char* const kHow[] = {"", "", "", "helped up", "brought back at a Vita-Chamber", "both were out", "alone now, up"};
         Log("down: %s", kHow[e]);
         Return(player);
-        Heal(player);
-        if (e == LifeBook::BesideFriend) {
-            Code c;
-            ScriptCall(player, g_calls[2], c.Vector(kin).Bool(true));
-            g_back = true;
-        }
-        Call(player, g_calls[1]);
         CameraBorrow(nullptr, nullptr);
+        Call(player, g_calls[1]);
+        uint32_t back = 0;
+        if (e == LifeBook::AtChamber) {
+            back = Chamber(kin, false);  // the one the friend stands at
+        } else if (e == LifeBook::BothOut && !g_chambers.empty()) {
+            // The same one for both: the nearest to where the host fell.
+            if (!host) PutAt(player, kin);
+            back = Ask(g_chambers[0], g_word[kClosest], Code().Object(player));
+            if (!back) back = Chamber(host ? me.location : kin, true);
+            if (!host) PutAt(player, me.location);
+        }
+        if (back) {
+            Hands(player, false);
+            DownedHints(false);
+            Haze(player, 0);
+            g_view = FloorView();
+            CameraLie(0, 0, 0, 0);
+        }
+        if (!ComeBackAt(player, back)) {
+            if (e == LifeBook::AtChamber || e == LifeBook::BothOut) Log("down: no Vita-Chamber here, up where they fell");
+            Heal(player);
+        } else {
+            g_inside = true;
+            g_life = 0;
+            return;
+        }
     }
     g_life = g_book.Told();
     if (g_book.state != LifeBook::Up && present) GoAlong(player, me, kinLife == 0 || kinLife == kLifeHelping ? kin : nullptr);

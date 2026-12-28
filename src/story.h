@@ -66,6 +66,15 @@ public:
     }
     // To be told to the friend, once it is known what set it off.
     void Tell(uint64_t id, const std::string& why = "") { if (out_.size() < 400) out_.push_back({id, why}); }
+    // It started in the friend's game, and here by itself at about the same time.
+    // To be asked as soon as the word is here: a script that takes long would let the
+    // time run out, and then run once more. The Little Sister's death did, ten seconds
+    // late, and struck the next one off.
+    bool Crossed(uint64_t id, uint64_t now)
+    {
+        auto it = items_.find(id);
+        return it != items_.end() && Take(it->second.alone, now);
+    }
     // It started in the friend's game. True: start it here too.
     bool Heard(uint64_t id, uint64_t now, Cause cause = Cause::kPlace)
     {

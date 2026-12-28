@@ -9,10 +9,10 @@ static int failures = 0;
 static void Check(bool ok, const char* what) { printf("%s  %s\n", ok ? "PASS" : "FAIL", what); failures += !ok; }
 using L = LifeBook;
 
-static L::Event Go(L& me, float seconds, bool present, uint8_t kin, bool beside)
+static L::Event Go(L& me, float seconds, bool present, uint8_t kin, bool beside, bool chamber = true)
 {
     for (float t = 0; t < seconds; t += 0.05f)
-        if (L::Event e = me.Step(0.05f, present, kin, beside)) return e;
+        if (L::Event e = me.Step(0.05f, present, kin, beside, chamber)) return e;
     return L::None;
 }
 
@@ -71,7 +71,14 @@ int main()
     { L a; a.Fall(); Go(a, 3.8f, true, kLifeHelping, true); uint8_t helped = a.Told(); Go(a, 0.1f, true, 0, false);
       Check(helped > 150 && a.Told() <= 100 && a.state == L::Down, "letting go loses the help at once"); }
     { L a; a.Fall(); Check(Go(a, 41, true, 0, false) == L::StartsWatching && a.Told() == kLifeWatching, "nobody came: watching");
-      Check(Go(a, 16, true, 0, false) == L::BesideFriend, "then back beside the friend"); }
+      Check(Go(a, 3600, true, 0, false) == L::None && a.state == L::Watching, "and still watching an hour later: nobody comes back by themselves");
+      Check(Go(a, 4, true, kLifeHelping, true) == L::None && Go(a, 1, true, 0, false) == L::None && a.help == 0, "the key let go at the Vita-Chamber: from the start again");
+      Check(Go(a, 6, true, kLifeHelping, true) == L::AtChamber && a.state == L::Up && a.safe > 0, "the friend holds it at a Vita-Chamber: back there"); }
+    { L a; a.Fall(); Check(Go(a, 3600, true, 0, false, false) == L::None && a.state == L::Down, "no Vita-Chamber in the level: they lie there until helped");
+      Check(Go(a, 6, true, kLifeHelping, true, false) == L::HelpedUp, "and can be");
+      Go(a, 5, true, 0, false); a.Fall(); Check(Go(a, 6, true, 30, false, false) == L::BothOut, "both out without one: nobody is stuck"); }
+    { L a; a.Fall(); Check(Go(a, 10, true, kLifeInside, false) == L::None && a.state == L::Down, "a friend still inside a Vita-Chamber is not out");
+      Check(!LifeOut(kLifeInside) && !LifeOut(kLifeHelping) && !LifeOut(0) && LifeOut(kLifeWatching) && LifeOut(1) && LifeOut(200), "who counts as out"); }
     { float eye[3] = {100, 200, 300}, at[3];
       OverShoulder(eye, 0, 0, 1, at); Check(at[0] < 60 && at[1] > 230 && at[2] > 300, "watching: behind the friend, to the right");
       OverShoulder(eye, 0, 16384, 1, at); Check(at[1] < 160 && at[0] < 70, "and so whichever way they face");
@@ -85,9 +92,9 @@ int main()
           if (!ea) ea = a.Step(0.05f, true, tb, false);
           if (!eb) eb = b.Step(0.05f, true, ta, false);
       }
-      Check(ea == L::BothUp && eb == L::BothUp, "both down: both get up, even if one is a moment earlier"); }
+      Check(ea == L::BothOut && eb == L::BothOut, "both down: both come back, even if one is a moment earlier"); }
     { L a; a.Fall(); Check(Go(a, 1, false, 0, false) == L::Alone && a.state == L::Up, "the friend is gone: not left lying there"); }
-    { L a; a.Fall(); Go(a, 41, true, 0, false); Check(Go(a, 5, true, 20, false) == L::BothUp, "the watched friend falls: both get up"); }
+    { L a; a.Fall(); Go(a, 41, true, 0, false); Check(Go(a, 5, true, 20, false) == L::BothOut, "the watched friend falls: both come back"); }
     { L a; Check(Go(a, 100, true, 30, true) == L::None && a.Told() == 0, "nothing happens to someone on their feet"); }
     { L a; a.Fall(); Go(a, 5, true, 0, false); Check(Go(a, 6, true, kLifeHelping, false) == L::None && a.state == L::Down && !LifeDown(kLifeHelping),
           "a friend who is helping does not count as down"); }

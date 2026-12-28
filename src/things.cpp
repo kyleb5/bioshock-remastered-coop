@@ -187,9 +187,11 @@ void Doors(uint32_t player, uint64_t now)
         bool nobody = false;
         const bool me = moving && PlayerIn(p.first, player, nobody);
         if (!moving) t.forFriend = false;
+        // One that is locked here is falling shut, by the story: saying that it is open
+        // would unlock it in the other game, and from there in this one.
         // One with nobody in it was opened with a button. One that a script holds
         // open is held open in the other game by the same script.
-        if (moving && (me ? t.held || !Is(p.first, kHeldOpen) : nobody && !t.forFriend && !Is(p.first, kHeldOpen))) open.insert(t.id);
+        if (moving && !locked && (me ? t.held || !Is(p.first, kHeldOpen) : nobody && !t.forFriend && !Is(p.first, kHeldOpen))) open.insert(t.id);
         if (!theirs || !Is(p.first, kLocked)) t.shutOutAt = 0;
         if (theirs && !(t.held && moving) && now - t.heldAt > 500) {
             t.heldAt = now;

@@ -1,16 +1,19 @@
 #pragma once
 // Running out of health while playing with a friend: down first, then watching
-// through the friend's eyes, then back on your feet. The rules only; no game
-// access here, so they can be tested on their own.
+// through the friend's eyes until they get to a Vita-Chamber. With both out, both
+// come back at one, as in the game alone. The rules only; no game access here, so
+// they can be tested on their own.
 #include <cmath>
 #include <cstdint>
 
 // What the other player is told: 0 on their feet, 1-100 down with that many
 // seconds left, 101-200 being helped up (percent + 100), 201 on their feet and
-// helping, 255 watching.
+// helping, 202 on their feet inside a closed Vita-Chamber, 255 watching.
 constexpr uint8_t kLifeHelping = 201;
+constexpr uint8_t kLifeInside = 202;
 constexpr uint8_t kLifeWatching = 255;
 inline bool LifeDown(uint8_t life) { return life > 0 && life <= 200; }
+inline bool LifeOut(uint8_t life) { return LifeDown(life) || life == kLifeWatching; }
 
 // Whether someone at `me`, looking along yaw and pitch (65536 to a turn), can
 // reach a friend lying at `kin` and is turned to them.
@@ -37,8 +40,8 @@ inline void OverShoulder(const float eye[3], int pitch, int yaw, float part, flo
 
 struct LifeBook {
     enum State { Up, Down, Watching };
-    enum Event { None, Fell, StartsWatching, HelpedUp, BesideFriend, BothUp, Alone };
-    static constexpr float kBleed = 40, kHelp = 5, kWatch = 15, kBoth = 4, kSafe = 4;
+    enum Event { None, Fell, StartsWatching, HelpedUp, AtChamber, BothOut, Alone };
+    static constexpr float kBleed = 40, kHelp = 5, kBoth = 4, kSafe = 4;
 
     State state = Up;
     float time = 0;      // spent in this state
@@ -55,25 +58,28 @@ struct LifeBook {
     }
 
     // `present`: the friend is connected and in this level. `helped`: they are
-    // holding the use key over this player.
-    Event Step(float seconds, bool present, uint8_t friendLife, bool helped)
+    // holding the use key over this player, or at a Vita-Chamber for one who watches.
+    // `chamber`: there is one in this level that works. Without, nobody could be
+    // brought back later, so the time on the floor does not run out.
+    Event Step(float seconds, bool present, uint8_t friendLife, bool helped, bool chamber = true)
     {
         if (safe > 0) safe -= seconds;
         if (state == Up) return None;
         time += seconds;
         if (!present) return Rise(Alone);
-        if ((friendLife != 0 && friendLife != kLifeHelping) || both > 0) {  // once seen, it stays so: the friend may already be getting up
+        if (LifeOut(friendLife) || both > 0) {  // once seen, it stays so: the friend may already be getting up
             both += seconds;
-            return both >= kBoth ? Rise(BothUp) : None;
+            return both >= kBoth ? Rise(BothOut) : None;
         }
-        if (state == Watching) return time >= kWatch ? Rise(BesideFriend) : None;
         if (helped) {
             time -= seconds;  // no bleeding while being helped
             help += seconds;
-            if (help >= kHelp) return Rise(HelpedUp);
+            if (help >= kHelp) return Rise(state == Watching ? AtChamber : HelpedUp);
         } else {
             help = 0;  // let go: from the start again
         }
+        if (state == Watching) return None;  // however long it takes
+        if (!chamber) time -= seconds;
         if (time < kBleed) return None;
         Set(Watching);
         return StartsWatching;

@@ -28,6 +28,7 @@ struct HelpSign {
     std::string name;  // the friend's
     std::string key;   // to hold, for Revive
     int percent = 0;   // done, or for Down: time left
+    bool chamber = false;  // Revive: at a Vita-Chamber, for one who watches. Watching: being brought back at one
     std::string held;  // in the friend's hands, for Watching
 };
 void OverlaySetHelp(const HelpSign& s);

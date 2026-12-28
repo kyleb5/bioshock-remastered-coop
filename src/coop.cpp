@@ -111,6 +111,14 @@ bool TagNow(FriendTag& out)
     }
     out.shotCount = GhostShots(out.shots, kMostStreaks);
     out.shotCount += FlightTrails(out.shots + out.shotCount, kMostStreaks - out.shotCount);
+    if (out.place) {
+        out.shotCount = 0;
+        out.seen = false;
+        if (!CameraNow(out.camera)) return false;
+        out.head[2] += 60;
+        out.metres = Metres(out.camera.at, out.head);
+        return true;
+    }
     out.seen = g_inSight;
     if (out.elsewhere) return CameraNow(out.camera);
     if (!CameraNow(out.camera)) return false;
@@ -129,12 +137,23 @@ void SetTag(const PlayerState* s, const std::string& name, bool elsewhere = fals
     std::lock_guard<std::mutex> hold(g_tagLock);
     g_tagOn = s != nullptr || elsewhere;
     g_tag.elsewhere = elsewhere && !s;
+    g_tag.place = false;
     g_tag.name = name;
     if (!s) return;
     g_tag.health = s->health;
     g_tag.eve = s->eve;
     g_tag.paused = s->paused != 0;
     g_tag.life = LifeDown(s->life) ? s->life : 0;
+}
+
+// The same arrow, to a place in this level.
+void PointAt(const float at[3])
+{
+    std::lock_guard<std::mutex> hold(g_tagLock);
+    g_tagOn = g_tag.place = true;
+    g_tag.elsewhere = g_tag.paused = false;
+    g_tag.life = 0;
+    memcpy(g_tag.head, at, sizeof g_tag.head);
 }
 
 bool Ready()
@@ -211,8 +230,10 @@ void GoToFriend()
     const uint64_t asked = g_goTo;
     if (!asked) return;
     PlayerState me = {};
-    if (GetTickCount64() - asked > 60000 || !g_kinHere) { g_goTo = 0; return; }
+    if (GetTickCount64() - asked > 60000 || !g_kinHere || LifeOut(DownedLife())) { g_goTo = 0; return; }
     if (!PlayerNow(me) || me.paused || RideOn() || !SaveAllowed()) return;  // not in a scene; when it is over
+    const float there[3] = {g_kinAt[0], g_kinAt[1], g_kinAt[2]};
+    if (!FloorBelow(there)) return;  // on a lift that is elsewhere here: once it has come
     g_goTo = 0;
     float to[3] = {g_kinAt[0], g_kinAt[1], g_kinAt[2]};
     const char* names[] = {"SetLocation"};
@@ -652,19 +673,20 @@ void StartTogether(uint64_t now, uint32_t player, const PlayerState& me, const P
     // They may still be walking about in their old copy of this very level.
     if (g_sentAt && (now - g_session.FriendSeenAt() > 700 || (friendHere && friendHere->paused == kLoading) || now - g_sentAt > 30000)) g_sentAt = 0;
     const bool here = friendHere && !g_bringing && !g_sentAt && now - g_session.FriendSeenAt() < 700;
-    const uint64_t most = here && !g_sameStart ? 20000 : 120000;  // here, but in a menu or still on the loading screen; or in the opening film
-    // Nothing new from them for this long: stuck, so the host is not kept any longer.
-    static uint64_t stepAt = 0;
-    static int step = -1;
-    const int stepNow = (friendHere ? 1 + friendHere->paused : 0) * 4 + (g_bringing ? 2 : 0) + (g_sentAt ? 1 : 0);
-    if (stepNow != step || stepAt < since) step = stepNow, stepAt = now;
+    // Whatever still moves on their side; their copy of the level alone can take minutes.
+    const int percent = g_session.WorldPercent();
+    const int step = ((friendHere ? 1 + friendHere->paused : 0) * 4 + (g_bringing ? 2 : 0) + (g_sentAt ? 1 : 0)) * 128 + percent + 1;
+    static ArrivalWait patience;
     // Just before the "press a key" screen comes up, a level counts as running.
     static uint64_t playsSince = 0;
     if (!here || friendHere->paused) playsSince = 0;
     else if (!playsSince) playsSince = now;
     const bool plays = playsSince && now - playsSince > 900;
-    const bool over = !with || plays || now - since > most || now - stepAt > 45000;
-    if (!over && now - since > 1500 && now - saidAt > 5000) saidAt = now, OverlayNotice(("Waiting for " + g_session.FriendName() + "...").c_str());
+    const bool over = !with || plays || patience.Over(now, since, here && !g_sameStart, step);
+    if (!over && now - since > 1500 && now - saidAt > (percent < 0 ? 5000u : 1000u)) {
+        saidAt = now;
+        OverlayNotice(("Waiting for " + g_session.FriendName() + (percent < 0 ? "..." : "... " + std::to_string(percent) + "%")).c_str());
+    }
     if (over) {
         waiting = g_sameStart = false;
         playsSince = 0;
@@ -1155,6 +1177,8 @@ void CoopCommand(const char* what)
         PlayerState me = {};
         const bool here = g_kinHere && PlayerNow(me);
         if (here && LifeDown(DownedLife())) OverlayNotice("You are down. Your friend has to come to you.");
+        else if (here && DownedLife() == kLifeWatching) OverlayNotice("You are out. Your friend has to bring you back at a Vita-Chamber.");
+        else if (here && g_session.FriendState().life == kLifeWatching) OverlayNotice("Your friend is out. Bring them back at a Vita-Chamber.");
         else if (here) g_goTo = GetTickCount64(), OverlayNotice("Close the menu and you will be next to your friend.");
         else OverlayNotice("Your friend is in another place.");
         return;
@@ -1354,7 +1378,7 @@ void CoopTick()
         PauseShare(shared, shared && at->paused, ride);
         FoesPrepare(shared, g_wire.IsHost(), shared ? at->location : nullptr, shared && at->life && at->life != kLifeHelping);
         BossPrepare(shared);
-        DownedPrepare(shared, shared ? at->location : nullptr, shared ? at->rotation : nullptr, shared ? at->life : 0,
+        DownedPrepare(shared, g_wire.IsHost(), shared ? at->location : nullptr, shared ? at->rotation : nullptr, shared ? at->life : 0,
                       shared && at->paused && local.paused);
         ThingsPrepare(shared, g_wire.IsHost());
         CarryPrepare(shared);
@@ -1373,6 +1397,14 @@ void CoopTick()
         SetTag(scene || local.paused || local.life == kLifeWatching || (at && at->life == kLifeWatching) ? nullptr : at, solo ? "TEST FRIEND" : g_session.FriendName(),
                !solo && !at && inLevel && !scene && !local.paused && together && g_session.HasFriendState() && now - g_session.FriendSeenAt() < 5000 &&
                !SameMap(local.path, g_session.FriendState().path));  // not over a menu
+        // The friend is out: the way to the chamber they can be brought back at.
+        float chamber[3];
+        const bool fetch = at && at->life == kLifeWatching && !scene && !local.paused && !local.life && !DownedAtChamber() && DownedChamber(chamber);
+        if (fetch) PointAt(chamber);
+        static bool wasOut = false;
+        const bool out = at && at->life == kLifeWatching;
+        if (out && !wasOut && !LifeOut(local.life)) OverlayNotice((g_session.FriendName() + " is out. Follow the arrow to a Vita-Chamber to bring them back.").c_str());
+        wasOut = out;
         // Walking right through each other, or both on the floor and one across the
         // other: the friend's body would fill the view, seen from inside.
         static bool inside = false;
@@ -1385,6 +1417,7 @@ void CoopTick()
         // Scenes end with both on the very same spot.
         static ULONGLONG sameSince = 0;
         bool same = at && !solo && !g_wire.IsHost() && fabsf(at->location[0] - local.location[0]) + fabsf(at->location[1] - local.location[1]) < 4;
+        if (local.life == kLifeInside || (at && at->life == kLifeInside)) same = false;  // both in one Vita-Chamber
         if (!same) sameSince = 0;
         else if (!sameSince) sameSince = now;
         else if (now - sameSince > 1500 && SaveAllowed()) g_stepAside = true, sameSince = 0;
@@ -1402,12 +1435,14 @@ void CoopTick()
     if (local.paused) {
     } else if (local.life == kLifeWatching) {
         help.kind = HelpSign::Watching;
+        help.chamber = DownedFetched();
         if (at) help.held = InHand(at->weapon, at->plasmid);
     } else if (LifeDown(local.life)) {
         help.kind = local.life > 100 ? HelpSign::Helped : HelpSign::Down;
         help.percent = local.life > 100 ? local.life - 100 : static_cast<int>(local.life * 100 / LifeBook::kBleed);
     } else if (at && DownedMayHelp()) {
         help.kind = HelpSign::Revive;
+        help.chamber = DownedAtChamber();
         help.percent = DownedHelpDone();
         static uint64_t readAt = 0;
         static std::string key = "E";
@@ -1415,7 +1450,6 @@ void CoopTick()
         help.key = key;
     }
     OverlaySetHelp(help);
-    if (DownedBack()) g_stepAside = true;
 
     if (StoryBrought()) {
         g_stepAside = true;

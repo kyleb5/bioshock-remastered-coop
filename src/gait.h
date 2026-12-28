@@ -53,4 +53,9 @@ inline int GaitScore(const char* name, bool angry, bool fast, Heading side = kFo
     return n;
 }
 constexpr float kRunsFrom = 210.0f;
-inline float GaitRate(float speed) { const float r = speed / (speed > kRunsFrom ? 330.0f : 110.0f); return r < 0.6f ? 0.6f : r > 1.6f ? 1.6f : r; }
+inline float GaitRate(float speed, bool fast)
+{
+    // A run is held through small speed dips to avoid switching clips every frame.
+    const float r = speed / (fast ? 330.0f : 110.0f);
+    return r < 0.6f ? 0.6f : r > 1.6f ? 1.6f : r;
+}

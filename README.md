@@ -7,7 +7,7 @@
 An unofficial two-player online co-op mod for **BioShock Remastered** (PC, Steam).
 One player hosts from the main menu, the other joins with a password or a Steam invite, and you play the story together.
 
-> **Work in progress, version 0.39.** Two players on two PCs have played with earlier versions, up to 0.28, from the
+> **Work in progress, version 0.40.** Two players on two PCs have played with earlier versions, up to 0.28, from the
 > opening levels to Olympus Heights. The newest ones have only been tried with two copies on one PC. Expect bugs, and keep a copy of
 > your saves.
 
@@ -21,7 +21,7 @@ One player hosts from the main menu, the other joins with a password or a Steam 
 - **Little Sisters:** whoever chooses first, rescue or harvest, chooses for both. Both get the ADAM.
 - **Staying together.** Whoever pulls the lever to another level takes both players along. If a story scene starts while
   you are far apart, you are brought to your friend. **GO TO FRIEND** in the pause menu does the same at any time.
-- **Down, not dead.** Your friend can pick you up; if nobody comes, you watch them for a while and then return.
+- **Down, not dead.** Your friend can pick you up; if nobody comes in time, they bring you back at a Vita-Chamber.
 - **Your friend, visible.** A body with their weapon in hand, with their name, health and EVE above it. When they are out of
   view, an arrow points the way and shows the distance in metres.
 - **Pausing** only stops the world when both of you pause.

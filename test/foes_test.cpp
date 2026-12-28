@@ -1,5 +1,6 @@
 // Two games sharing enemies over a lossy line, without a game.
 #include "../src/foes.h"
+#include "../src/shared.h"
 #include "../src/gait.h"
 #include <memory>
 #include "../src/props.h"
@@ -58,6 +59,7 @@ static Foe Make(uint64_t id, float x, float health, bool angry = true, bool fixe
 
 int main()
 {
+    Check(Wanderer("Repopulator", "SpawnedCeilingCrawler") && Wanderer("", "X") && Wanderer("SpawnedMeleeThug", "SpawnedMeleeThug") && !Wanderer("BASBAttacker", "SpawnedMeleeThug"), "wanderers and those a script waits for");
     Side h(true, 0), g(false, 5000);
     h.foes = {Make(1, 1000, 100), Make(2, 4500, 100), Make(3, 2400, 300, true, true), Make(4, 100, 50, false)};
     h.foes[3].acting = true;
@@ -213,6 +215,107 @@ int main()
         a.book.Down(false, false), b.book.Down(false, false);
         go(200);
         Check(!a.book.PlacedByFriend(61) && a.book.PlacedByFriend(62), "both up: each the near ones again");
+    }
+    {   // The same rule must apply with the host or the guest as the target.
+        FoeBook hostBook(true), guestBook(false);
+        const float here[3] = {}, away[3] = {900, 0, 0};
+        Foe enemy = Make(85, 100, 100);
+        enemy.copies = true;
+        auto pairHits = [&](uint64_t t, bool hostLeads) {
+            hostBook.Down(!hostLeads, hostLeads);
+            guestBook.Down(hostLeads, !hostLeads);
+            hostBook.Step(enemy, here, away, t, 0.016f);
+            guestBook.Take(hostBook.Reports({enemy})[0], t);
+            const auto guestOrder = guestBook.Step(enemy, away, here, t, 0.016f);
+            const auto reports = guestBook.Reports({enemy});
+            if (reports.empty()) return false;
+            hostBook.Take(reports[0], t);
+            const auto hostOrder = hostBook.Step(enemy, here, away, t + 1, 0.016f);
+            return PlayerHitHealth(50, 30, hostOrder.followsUntil > t + 1) == (hostLeads ? 30 : 50) &&
+                   PlayerHitHealth(50, 30, guestOrder.followsUntil > t) == (hostLeads ? 50 : 30);
+        };
+        Check(pairHits(1000, true) && pairHits(1100, false), "only the leading copy hurts its player, including a handoff");
+        enemy.big = enemy.boss = true;
+        Check(pairHits(1200, true) && pairHits(1300, false), "Fontaine's damage follows the standing player in either game");
+        Check(!hostBook.Step(enemy, here, away, 2000, 0.016f).followsUntil, "stale enemy reports cannot protect the player");
+        Check(PlayerHitHealth(30, -5, true) == 30 && PlayerHitHealth(30, -5, false) == -5 &&
+              PlayerHitHealth(30, 40, true) == 40 && PlayerHitHealth(0, -5, true) == -5,
+              "a mirrored melee hit cannot down the player, undo a previous hit, reverse healing or revive");
+    }
+    {   // A Bouncer with an idle leader and a follower repeatedly trying
+        // to attack should change hands once, in either direction.
+        for (bool guestLeads : {false, true}) {
+            FoeBook hostBook(true), guestBook(false);
+            const float nearAt[3] = {100, 0, 0}, farAt[3] = {500, 0, 0};
+            const float* hostAt = guestLeads ? farAt : nearAt;
+            const float* guestAt = guestLeads ? nearAt : farAt;
+            Foe hostEnemy = Make(86, 100, 100), guestEnemy = hostEnemy;
+            hostEnemy.bouncer = guestEnemy.bouncer = true;
+            hostEnemy.copies = guestEnemy.copies = true;
+            hostEnemy.big = guestEnemy.big = true;
+            int changes = 0;
+            auto tick = [&](uint64_t t) {
+                const auto order = hostBook.Step(hostEnemy, hostAt, guestAt, t, 0.1f);
+                changes += order.idleHandover;
+                guestBook.Take(hostBook.Reports({hostEnemy})[0], t);
+                guestBook.Step(guestEnemy, guestAt, hostAt, t, 0.1f);
+                for (const auto& report : guestBook.Reports({guestEnemy})) hostBook.Take(report, t);
+            };
+            for (uint64_t t = 1000; t < 4000; t += 100) tick(t);
+            Check(hostBook.PlacedByFriend(86) == guestLeads, "Bouncer starts with the nearer player");
+            // An active upper body at the leader must prevent an idle handoff.
+            (guestLeads ? guestEnemy : hostEnemy).upper = 123;
+            (guestLeads ? hostEnemy : guestEnemy).attackIntent = true;
+            for (uint64_t t = 4000; t < 6500; t += 100) tick(t);
+            Check(changes == 0, "a Bouncer with an active leader keeps ownership");
+            (guestLeads ? guestEnemy : hostEnemy).upper = 0;
+            for (uint64_t t = 6500; t < 9000; t += 100) tick(t);
+            Check(changes == 1 && hostBook.PlacedByFriend(86) != guestLeads,
+                  "idle Bouncer hands over to the peer trying to attack");
+            (guestLeads ? hostEnemy : guestEnemy).attackIntent = false;
+            for (uint64_t t = 9000; t < 18000; t += 100) tick(t);
+            Check(changes == 1 && hostBook.PlacedByFriend(86) != guestLeads,
+                  "distance election cannot immediately reverse an idle handoff");
+        }
+    }
+    {   // A Big Daddy only the other player has hurt, led by the game where nobody has.
+        for (bool guestLeads : {false, true}) {
+            FoeBook hostBook(true), guestBook(false);
+            const float nearAt[3] = {100, 0, 0}, farAt[3] = {500, 0, 0};
+            const float* hostAt = guestLeads ? farAt : nearAt;
+            const float* guestAt = guestLeads ? nearAt : farAt;
+            Foe hostEnemy = Make(87, 100, 100), guestEnemy = hostEnemy;
+            hostEnemy.daddy = guestEnemy.daddy = hostEnemy.copies = guestEnemy.copies = hostEnemy.big = guestEnemy.big = true;
+            Foe& lead = guestLeads ? guestEnemy : hostEnemy;
+            Foe& other = guestLeads ? hostEnemy : guestEnemy;
+            int mine = 0, wrong = 0;
+            bool down = false;
+            auto tick = [&](uint64_t t) {
+                hostBook.Down(down && guestLeads, down && !guestLeads), guestBook.Down(down && !guestLeads, down && guestLeads);
+                const auto a = hostBook.Step(hostEnemy, hostAt, guestAt, t, 0.1f);
+                guestBook.Take(hostBook.Reports({hostEnemy})[0], t);
+                const auto b = guestBook.Step(guestEnemy, guestAt, hostAt, t, 0.1f);
+                for (const auto& report : guestBook.Reports({guestEnemy})) hostBook.Take(report, t);
+                mine += guestLeads ? b.provoke : a.provoke, wrong += guestLeads ? a.provoke : b.provoke;
+            };
+            for (uint64_t t = 1000; t < 4000; t += 100) tick(t);
+            Check(!mine && !wrong, "a Big Daddy nobody has hurt is left alone");
+            other.afterMe = other.afterAny = true, lead.afterAny = true;
+            for (uint64_t t = 4000; t < 6000; t += 100) tick(t);
+            Check(!mine && !wrong, "nor one who is busy with somebody else");
+            lead.afterAny = false;
+            for (uint64_t t = 6000; t < 7000; t += 100) tick(t);
+            Check(mine == 1 && !wrong, "one the friend has enraged takes on the player he is with, once");
+            lead.afterAny = lead.afterMe = true;
+            for (uint64_t t = 7000; t < 12000; t += 100) tick(t);
+            Check(mine == 1 && !wrong, "and is not pushed again while he fights");
+            // The friend goes down, and he has lost interest here.
+            down = true, other.afterMe = other.afterAny = false, lead.afterMe = lead.afterAny = false;
+            for (uint64_t t = 12000; t < 13500; t += 100) tick(t);
+            Check(mine == 2 && !wrong, "with the friend down he goes for the one who stands");
+            for (uint64_t t = 40000; t < 45000; t += 100) tick(t);
+            Check(mine == 2 && !wrong, "a quarrel long over is not started again");
+        }
     }
     {   // a friend's shock on an enemy the host's game places
         Side a(true, 0), b(false, 5000);
@@ -522,6 +625,137 @@ int main()
             if (o.walk > 0) f.at[0] += 9;
         }
         Check(!steps && most < 2 && jump < 9, "it is not carried off by its own steps, nor left stepping on the spot");
+    }
+    {   // A late or unavailable action must not cost Fontaine his stride.
+        FoeBook replica(false);
+        const float me[3] = {}, kin[3] = {900, 0, 0};
+        Foe f = Make(78, 100, 100, true);
+        f.copies = f.big = f.boss = true;
+        f.own = false;
+        int ready = 0, stopped = 0;
+        bool resumed = false;
+        for (int i = 0; i < 144; ++i) {
+            const uint64_t strideTime = 1000 + i * 16;
+            if (i % 6 == 0) {
+                FoeReport r = {78, {100 + (std::min)(i, 90) * 2.0f, 0, 0}, 0, 100, kAngry, 0, 0, {}};
+                if (i < 60) r.act = 1234;
+                replica.Take(r, strideTime);
+            }
+            const FoeOrder o = replica.Step(f, me, kin, strideTime, 0.016f);
+            if (i >= 24 && i < 60 && o.act == 1234 && o.walk > 0 && o.side == kForward) ++ready;
+            if (i == 60) resumed = !o.act && o.walk > 0;
+            if (i >= 120 && !o.walk) ++stopped;
+            if (o.move) memcpy(f.at, o.to, sizeof f.at);
+        }
+        Check(ready == 36 && resumed && stopped == 24, "Fontaine keeps a fallback stride during action requests and stops at rest");
+    }
+    {   // Every second frame the local stride overshoots the next network position.
+        FoeBook replica(false);
+        const float me[3] = {}, kin[3] = {900, 0, 0};
+        Foe f = Make(80, 100, 100, true);
+        f.copies = true;
+        int corrections = 0, wrong = 0, turns = 0;
+        for (int i = 0; i < 180; ++i) {
+            const uint64_t frameTime = 1000 + i * 16;
+            if (i % 6 == 0) replica.Take({80, {100 + (i <= 90 ? i : 180 - i) * 4.0f, 0, 0},
+                                            0, 100, kAngry, 0, 0, {}}, frameTime);
+            if (i % 2) f.at[0] += 9;
+            const auto o = replica.Step(f, me, kin, frameTime, 0.016f);
+            if (o.move && o.walk > 0 && i > 24 && i < 90 && o.to[0] < f.at[0]) {
+                ++corrections;
+                wrong += o.side != kForward;
+            }
+            if (i > 105 && o.walk > 0 && o.side == kBackward) ++turns;
+            if (o.move) memcpy(f.at, o.to, sizeof f.at);
+        }
+        Check(corrections >= 25 && !wrong && turns > 60, "local pullbacks preserve the stride but a real reversal changes it");
+        Check(HoldPose(0.231f, 0.233f, false) && HoldPose(0.282f, 0.233f, false) &&
+              !HoldPose(0.02f, 0.233f, false) && !HoldPose(0.24f, 0.233f, true) &&
+              !HoldPose(0.24f, 0, false), "hold the last pistol pose across packet age, release on a repeat, never hold loops");
+    }
+    {   // The walk must use the same facing angle as the position correction.
+        FoeBook replica(false);
+        const float me[3] = {}, kin[3] = {900, 0, 0};
+        Foe f = Make(79, 100, 100, true);
+        f.copies = true;
+        unsigned moving = 0, wrong = 0;
+        for (unsigned i = 0; i < 180; ++i) {
+            const uint64_t frameTime = 1000 + i * 16;
+            if (i % 6 == 0) {
+                const int16_t yaw = i < 90 ? 0 : -32768;
+                replica.Take({79, {100 + i * 3.2f, 0, 0}, yaw, 100, kAngry, 0, 0, {}}, frameTime);
+            }
+            const FoeOrder o = replica.Step(f, me, kin, frameTime, 0.016f);
+            if (o.move && o.walk > 0 && o.turned && o.to[0] > f.at[0] + 0.1f && (o.yaw == 0 || o.yaw == -32768)) {
+                ++moving;
+                wrong += o.side != (o.yaw == 0 ? kForward : kBackward);
+            }
+            if (o.move) memcpy(f.at, o.to, sizeof f.at);
+            if (o.turned) f.yaw = o.yaw;
+        }
+        Check(moving > 50 && !wrong, "gait direction agrees with the facing applied this frame");
+    }
+    {   // The upper body can fire while the legs run or a full-body move plays.
+        FoeBook leader(true), peer(false);
+        Foe gun = Make(79, 100, 100, true);
+        const float nearGun[3] = {100, 0, 0}, farAway[3] = {2000, 0, 0};
+        gun.copies = true;
+        gun.act = 51;
+        gun.upper = 72;
+        gun.upperAt = 0.2f;
+        gun.upperLoops = true;
+        leader.Step(gun, nearGun, farAway, 1000, 0.016f);
+        peer.Take(leader.Reports({gun})[0], 1000);
+        peer.Step(gun, farAway, nearGun, 1000, 0.016f);
+        UpperReport packet = {};
+        Check(leader.UpperFor(gun, 42, packet) && !peer.UpperFor(gun, 42, packet), "only the leader sends the weapon channel");
+        peer.TakeUpper(packet, 1010);
+        peer.TakeUpper({79, 41, 99, 0}, 1020);
+        auto order = peer.Step(gun, farAway, nearGun, 1050, 0.016f);
+        Check(order.acts && order.act == 51 && order.mirrorUpper && order.upper == 72 &&
+              order.upperLoops && std::fabs(order.upperAt - 0.24f) < 0.001f, "weapon and body play independently, including packet age and reordering");
+        peer.TakeUpper({79, 43, 0, 0}, 1060);
+        order = peer.Step(gun, farAway, nearGun, 1070, 0.016f);
+        Check(order.mirrorUpper && !order.upper && order.act == 51, "weapon stop leaves the body alone");
+        peer.TakeUpper({79, 44, 72, 0}, 1080);
+        Check(!peer.Step(gun, farAway, nearGun, 1310, 0.016f).mirrorUpper, "lost weapon packets release the channel");
+        peer.TakeUpper({79, 45, 72, 0}, 1320);
+        peer.Take({79, {100,0,0}, 0, 100, kAngry | kPlacedByFriend, 0, 0, {}}, 1320);
+        Check(!peer.Step(gun, farAway, nearGun, 1320, 0.016f).mirrorUpper, "taking control releases the replicated weapon");
+        peer.Take(leader.Reports({gun})[0], 1330);
+        Check(!peer.Step(gun, farAway, nearGun, 1330, 0.016f).mirrorUpper, "handoff never reuses an old weapon sample");
+        ShotCue shot;
+        BurstTimer burst;
+        burst.Shot(1000);
+        burst.Shot(1140);
+        Check(!burst.End(1210, false) && burst.End(1210, true) && burst.End(1350, false),
+              "a live SMG burst stops immediately on disconnect and times out after missing updates");
+        Check(AttackClip("smg_fire") && AttackClip("PI_Fire_B") && AttackClip("MG_FireGun_Agg_mid") &&
+              AttackClip("AT_AttackMeleeBackhand") && AttackClip("AT_AttackMeleePunch") &&
+              !AttackClip("AT_WalkBWD_Agg") && !AttackClip("AT_machineidle") && !AttackClip("PI_FireDeath"),
+              "recognise follower attacks without cancelling steps, chair poses or death animations");
+        Check(CanMirror(0.847f, 0.82f, 0.833f, false, true) && !CanMirror(0.847f, 0.82f, 0.833f, false, false) &&
+              !CanMirror(0.207f, 0.08f, 0.167f, false, true),
+              "a missing end pose needs a recent end sample, never just packet age");
+        Check(shot.Start(11, 0.04f, false, 1000) && !shot.Start(11, 0.04f, false, 1040) &&
+              !shot.Start(11, 0.22f, false, 1200) && !shot.Start(11, 0.22f, false, 1400) &&
+              shot.Start(11, 0.02f, false, 1440), "one gun cue per shot, including a repeated clip after a held pose");
+        Check(!shot.Start(12, 0.02f, false, 1450) && !shot.Start(0, 0, false, 1550) &&
+              !shot.Start(12, 0.04f, true, 1600) && !shot.Start(12, 0.08f, false, 1700) &&
+              !shot.Start(13, 0.32f, false, 1800), "no double gun cue for a native shot, rapid retry or late pose");
+        ActPlay interrupted;
+        Check(interrupted.Step(72, 0, false, 0, 1000) == ActPlay::kPlay &&
+              interrupted.Step(72, 0.04f, false, 0, 1040) == ActPlay::kLeave &&
+              interrupted.Step(72, 0.09f, false, 0, 1090) == ActPlay::kPlay, "interrupted attacks retry without restarting every frame");
+    }
+    {   // Matching animations can still be out of phase on two peers.
+        ActPlay play;
+        Check(play.Step(17, 0.8f, false, 17, 1000) == ActPlay::kLeave, "same animation does not restart");
+        Check(play.CorrectPhase(0.8f, 0.2f, 2.0f, false, 1000), "same attack with a different start time is corrected");
+        Check(!play.CorrectPhase(0.9f, 0.3f, 2.0f, false, 1100), "phase correction is throttled");
+        Check(!play.CorrectPhase(2.03f, 1.97f, 2.0f, true, 1300), "loop wrap is not a phase jump");
+        Check(play.CorrectPhase(2.4f, 1.6f, 2.0f, true, 1300), "loop drift is corrected");
+        Check(!play.CorrectPhase(1.95f, 0.2f, 2.0f, false, 1600), "expired attack is not resurrected");
     }
     {   // which animation is a walk
         const char* const all[] = {"BO_walkFWD_idle", "BO_walkFWD_agg", "BO_runFWD_agg", "BO_runFWD_Burning", "BO_walkBWD_idle", "BO_turnRIGHT90toWalk_idle", "GA_WalkFWD_Tired",
@@ -1089,6 +1323,125 @@ int main()
             o = b.book.Step(b.foes[0], b.me, a.me, t, 0.016f);
         }
         Check(o.turned && o.yaw == 9000 && !o.move, "a thrower faces the same way in both games");
+    }
+    {   // a second sister with the name of the first, who died and was cleared away
+        Side a(true, 0), b(false, 200);
+        a.foes = {Make(1, 100, 100), Make(9, 900, 100)}, b.foes = a.foes;
+        a.foes[0].route = b.foes[0].route = true;
+        const auto play = [&](uint64_t from, uint64_t to) {
+            for (uint64_t t = from; t < to; t += 16) {
+                a.Frame(b.me, t), b.Frame(a.me, t);
+                for (auto& r : a.book.Reports(a.foes)) b.book.Take(r, t);
+                for (auto& r : b.book.Reports(b.foes)) a.book.Take(r, t);
+            }
+        };
+        play(1000, 3000);
+        a.foes[0].health = 0;
+        play(3000, 5000);
+        Check(b.foes[0].health <= 0, "she dies in both games");
+        Check(!b.book.SomebodyNew(b.foes[0], 5000), "the dead one is nobody new");
+        Foe stays = b.foes[0];
+        stays.health = 1;
+        Check(!b.book.SomebodyNew(stays, 5000), "one who would not die yet is still the same");
+        a.foes.erase(a.foes.begin()), b.foes.erase(b.foes.begin());
+        play(5000, 30000);
+        Foe again = Make(1, 100, 100);
+        again.route = true;
+        Check(a.book.SomebodyNew(again, 30000) && b.book.SomebodyNew(again, 30000), "the next one with her name is somebody new");
+        again.id += 1000 * kFoeStep;
+        Check(!b.book.Knows(again.id) && SameKindOfFoe(again.id, 1), "and gets a number of her own, of the same kind");
+        a.foes.push_back(again), b.foes.push_back(again);
+        const int before = b.kills + a.kills;
+        play(30000, 40000);
+        Check(a.foes.back().health == 100 && b.foes.back().health == 100 && a.kills + b.kills == before, "she lives on in both games");
+    }
+    {   // the friend's game is long done with that name, this one never had it
+        Side a(true, 0), b(false, 200);
+        a.foes = {Make(1, 100, 0), Make(9, 900, 100)}, b.foes = {Make(9, 900, 100)};
+        a.foes[0].health = 100;
+        uint64_t t = 1000;
+        const auto play = [&](uint64_t to) {
+            for (; t < to; t += 16) {
+                a.Frame(b.me, t), b.Frame(a.me, t);
+                for (auto& r : a.book.Reports(a.foes)) b.book.Take(r, t);
+            }
+        };
+        play(2000);
+        a.foes[0].health = 0;
+        play(10000);
+        Check(!b.book.SomebodyNew(Make(1, 100, 100), t), "just come in: a dead one is dead");
+        play(30000);
+        Check(b.book.SomebodyNew(Make(1, 100, 100), t), "later on it is somebody new");
+    }
+    for (int scared = 0; scared < 2; ++scared) {  // left behind, she comes after round the corner, never in a jump
+        FoeBook book(false);
+        const float me[3] = {900, 900, 0}, kin[3] = {900, 900, 0};
+        Foe here = Make(1, 0, 100, scared != 0);
+        here.route = true, here.cowers = false;
+        FoeReport r = {};
+        r.id = 1, r.health = 100, r.flags = scared ? kAngry : 0;
+        float there[3] = {0, 0, 0}, most = 0, off = 0;
+        uint64_t caught = 0;
+        for (uint64_t t = 1000; t < 21000; t += 16) {
+            // Over there she goes 600 one way and then 600 to the side, and stands.
+            if (t > 2000 && there[0] < 600) there[0] += 3;
+            else if (t > 2000 && there[1] < 600) there[1] += 3;
+            else if (t > 2000 && scared) r.states = kCowers;
+            memcpy(r.at, there, sizeof there);
+            if (t % 48 < 16) book.Take(r, t);
+            const FoeOrder o = book.Step(here, me, kin, t, 0.016f);
+            if (o.move) {
+                most = (std::max)(most, std::hypot(o.to[0] - here.at[0], o.to[1] - here.at[1]));
+                memcpy(here.at, o.to, sizeof here.at);
+                off = (std::max)(off, (std::min)(600 - here.at[0], here.at[1]));  // across the corner
+            }
+            if (!caught && t > 9000 && std::hypot(here.at[0] - there[0], here.at[1] - there[1]) < (scared ? 70 : 310)) caught = t;
+        }
+        printf("      scared %d: longest step %.1f, off the way %.0f, there at %.1f s\n", scared, most, off, caught * 0.001);
+        Check(most > 0 && most < 15, "she is walked after her friend's one, not put there");
+        Check(off < 70, "along the same way, round the corner");
+        Check(caught && caught < 16000, "and gets there");
+    }
+    for (int late = 0; late < 2; ++late) {  // one of the two is a stop further along: she waits, the other hurries, nobody goes back
+        FoeBook books[2] = {FoeBook(true), FoeBook(false)};
+        const float by[3] = {600, 300, 0};
+        const auto place = [](float along, float* x) { x[0] = (std::min)(along, 600.0f), x[1] = (std::max)(0.0f, along - 600), x[2] = 0; };
+        float along[2] = {0, 0}, step = 0, back = 0, off = 0;
+        Foe her[2] = {Make(1, 0, 100), Make(1, 0, 100)};
+        bool waits[2] = {};
+        uint64_t together = 0;
+        for (uint64_t t = 1000; t < 40000; t += 16) {
+            for (int i = 0; i < 2; ++i) {
+                her[i].route = true, her[i].cowers = false;
+                if (!waits[i] && !(i == late && t < 6000)) along[i] += 80 * 0.016f;  // held up for 5 s
+                place(along[i], her[i].at);
+            }
+            if (t % 48 < 16) for (int i = 0; i < 2; ++i) {
+                FoeReport r = {};
+                r.id = 1, r.health = 100;
+                memcpy(r.at, her[1 - i].at, sizeof r.at);
+                books[i].Take(r, t);
+            }
+            for (int i = 0; i < 2; ++i) {
+                const FoeOrder o = books[i].Step(her[i], by, by, t, 0.016f);
+                waits[i] = o.waits;
+                if (!o.move) continue;
+                const float was = along[i];
+                // Where that is along the way
+                along[i] = o.to[1] > 1 ? 600 + o.to[1] : o.to[0];
+                float x[3];
+                place(along[i], x);
+                off = (std::max)(off, std::hypot(o.to[0] - x[0], o.to[1] - x[1]));
+                step = (std::max)(step, std::fabs(along[i] - was)), back = (std::max)(back, was - along[i]);
+            }
+            const bool near_ = std::fabs(along[0] - along[1]) < 130;
+            if (t > 7000 && near_ && !together) together = t;
+        }
+        printf("      late %d: apart %.0f at the end, longest step %.1f, back %.1f, together at %.1f s\n", late, std::fabs(along[0] - along[1]), step, back, together * 0.001);
+        Check(back < 3, "nobody is taken back the way she came");
+        Check(step < 10 && off < 12, "nor put anywhere in one go");
+        Check(together && together < 16000 && std::fabs(along[0] - along[1]) < 300, "and the two are together again");
+        Check(along[0] > 2000 && along[1] > 2000, "and go on");
     }
     printf("%d failure(s)\n", failures);
     return failures;

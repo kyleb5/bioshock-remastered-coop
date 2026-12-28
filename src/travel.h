@@ -1,5 +1,6 @@
 #pragma once
 // Going to another level: whoever pulls the lever takes both players. No game access here.
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <string>
@@ -32,3 +33,23 @@ inline const char* TravelPlace(const std::string& map)
     for (auto& p : kPlaces) if (!_stricmp(p[0], map.c_str())) return p[1];
     return "the next level";
 }
+
+// How long the one who is in a new level first stands still for the other. Their copy of
+// the level can take minutes on a slow line, and longer with the game in the background.
+struct ArrivalWait {
+    uint64_t of = 0, stepAt = 0, hereAt = 0;
+    int step = -1;
+
+    // `since`: when the wait began. `here`: they are in this level, perhaps still in a menu.
+    // `now_`: anything that changes as they get closer, such as how much has arrived.
+    bool Over(uint64_t now, uint64_t since, bool here, int now_)
+    {
+        if (of != since) of = since, step = -1, hereAt = 0;
+        if (now_ != step) step = now_, stepAt = now;
+        if (!here) hereAt = 0;
+        else if (!hereAt) hereAt = now;
+        if (now - since > 600000) return true;          // never for good
+        if (hereAt && now - hereAt > 30000) return true;
+        return now - stepAt > 90000;                    // nothing new: stuck
+    }
+};

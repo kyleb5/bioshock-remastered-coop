@@ -120,6 +120,10 @@ bool Personal(const char* on, const char* label)
            !_strnicmp(label, "Present_", 8) ||  // and has their own gift from Tenenbaum
            !_stricmp(label, "PlayerGotCrossbowScript") ||  // Cohen's too: this takes the present away
            (!_strnicmp(label, "Supply", 6) && strstr(label, "pickup")) ||  // the last fight: each picks up their own
+           // A sister called from a vent, made ready as she comes out. Run for the friend it is
+           // too early: she is not here yet, and then she is knocked out instead of dying.
+           !_stricmp(label, "GathererWasSpawned") ||
+           !_stricmp(label, "CGPScript") || !_stricmp(label, "Event_CallGathererSavePrompt") ||  // "there are Little Sisters left", for whoever is at the way out
            !_stricmp(label, "AtlasHitsPlayerOffChairScript") ||  // only who stands before him is thrown back
            !_stricmp(label, "KillPawn");  // Hephaestus: whoever fell in, and nobody else
 }
@@ -405,6 +409,7 @@ void __fastcall OnInterpret(void* self, void*, void* frame, void* result)
     DownedMove(function, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(self)));
     if (DownedUse(function) || BossUse(function, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(self)))) return;
     if (function && TravelBegins(function, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(self)), static_cast<uint32_t*>(frame)[4])) return;
+    if (FoesSkip(function, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(self)))) return;
     FoesBegins(function, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(self)), static_cast<uint32_t*>(frame)[4]);
     if (function && function == g_keypadHacked) KeypadHacked(static_cast<uint32_t>(reinterpret_cast<uintptr_t>(self)));
     if (function && function == g_child) {
@@ -480,6 +485,22 @@ void FinishWalk(uint64_t now)
 }
 
 }  // namespace
+
+// Something to stand on there in this game. A lift can be at the other end here.
+bool FloorBelow(const float at[3])
+{
+    static int trace = 0;
+    static uint32_t traceFor = 0;
+    const uint32_t player = PlayerObject();
+    if (!player) return true;
+    if (traceFor != player) {
+        const char* names[] = {"FastTrace"};
+        FindNameNumbers(names, 1, &trace), traceFor = player;
+    }
+    const float down[3] = {at[0], at[1], at[2] - 600};
+    uint32_t open[64] = {};
+    return trace <= 0 || !ScriptCall(player, trace, Code().Vector(down).Vector(at), open) || !open[0];
+}
 
 void StoryPrepare(bool together, const float kinAt[3], int kinYaw)
 {
@@ -576,6 +597,8 @@ void StoryPrepare(bool together, const float kinAt[3], int kinYaw)
             char label[64] = "";
             NameText(static_cast<int>(Get(p.first + g_f[kLabel].at)), label, sizeof label);
             p.second.scene = TakesControl(p.first, 0) || !_stricmp(label, "ElevatorUp") || !_stricmp(label, "ElevatorDown");
+            // Point Prometheus: Fontaine runs off and shuts the glass door. There is nothing to be there for.
+            if (!_stricmp(label, "AtlasScene3BackupLookAtScript")) p.second.scene = false;
             scenes += p.second.scene;
         }
         const char* calls[] = {"GetNumberOfItems", "GiveItemClass"};
@@ -666,6 +689,7 @@ void StoryFrame()
             g_in.pop_front();
             auto it = g_byId.find(w.id);
             if (it == g_byId.end()) continue;
+            if (g_book.Crossed(w.id, now)) continue;
             uint32_t flags = Get(it->second + g_f[kFlags].at);
             char what[96];
             Describe(it->second, what, sizeof what);
@@ -687,6 +711,23 @@ void StoryFrame()
             }
             g_whys[it->second] = w.why;
             Log("story: %s starts, set off by your friend", what);
+            char label[64] = "";
+            NameText(static_cast<int>(Get(it->second + g_f[kLabel].at)), label, sizeof label);
+            if (!_stricmp(label, "BackingUp")) {
+                // The end of the Proving Grounds: the sister hands her needle to whoever stands
+                // before her. The other one only gets on with the story, wherever they are, and
+                // can still go and take it.
+                uint32_t rest = 0;
+                for (const auto& l : g_byLabel) {
+                    NameText(static_cast<int>(l.first), label, sizeof label);
+                    if (!_stricmp(label, "GotTool") && !l.second.empty()) { rest = l.second[0]; break; }
+                }
+                if (rest) {
+                    Log("story: the needle was handed to your friend, the way on is open here too");
+                    start.push_back(rest);
+                    continue;
+                }
+            }
             start.push_back(it->second);
             scene |= part.scene;
             if (part.item) items.push_back({g_items[part.item].object, 1, 0});
@@ -698,11 +739,26 @@ void StoryFrame()
     }
     uint32_t player = PlayerObject();
     if (scene) DownedGetUp();
+    // Waiting for a floor to stand on where the friend is.
+    static std::vector<uint32_t> held;
+    static uint64_t heldAt = 0;
+    static uint32_t heldFor = 0;
+    if (heldFor != player) heldFor = player, held.clear();
+    if (!held.empty()) scene = true, start.insert(start.begin(), held.begin(), held.end());
+    else heldAt = now;
+    held.clear();
     if (scene && g_kinSeen) {
         PlayerState me = {};
         if (PlayerNow(me)) {
             float dx = me.location[0] - g_kinAt[0], dy = me.location[1] - g_kinAt[1], dz = me.location[2] - g_kinAt[2];
             far_ = dx * dx + dy * dy + dz * dz > 350.0f * 350.0f;
+        }
+        if (far_ && !FloorBelow(g_kinAt)) {
+            // On a lift that is still at the other end in this game: a fall of ninety metres.
+            far_ = false;
+            if (now - heldAt < 30000) held.swap(start);
+            static uint64_t said = 0;
+            if (now - said > 5000) said = now, Log("story: no floor here where your friend is, %s", held.empty() ? "staying put" : "waiting for it");
         }
         if (far_) {
             Code c;
