@@ -675,7 +675,7 @@ void DrawHelp()
         Fill(x + t, y + t, (w - 2 * t) * (std::min)(1.0f, (std::max)(0.0f, shown)), th - 2 * t, c);
     };
     if (h.kind == HelpSign::Revive) {
-        float y = g_height * 0.60f;
+        float y = g_height * 0.537f;  // clear of the crosshair, and done before the game's own hints begin at 0.65
         y += Say(name, kButtonFont, who, mid, y, 34 * u, {0.86f, 0.70f, 0.40f}) + 8 * u;
         // The words are measured before the key is put beside them.
         g_fade = 0;

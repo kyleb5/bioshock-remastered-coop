@@ -120,6 +120,55 @@ void ListPawns()
     }
 }
 
+// roam SECS HIT x y x y ...: walks from one spot to the next at full health, and hurts the
+// enemy nearest to it by HIT now and then.
+struct Roam { uint64_t until = 0, healAt = 0, hitAt = 0, spotAt = 0; float hit = 0; std::vector<float> spots; size_t at = 0; } g_roam;
+Field g_speed = {"Actor", "Velocity", 0};
+void Roams(uint64_t now)
+{
+    if (!g_roam.until) return;
+    const uint32_t me = PlayerObject();
+    if (now > g_roam.until || g_roam.spots.size() < 2) { g_roam.until = 0; Log("bot: roam over"); return; }
+    if (!me || !g_f[3].at || (!g_speed.at && (FindFields(&g_speed, 1), !g_speed.at))) return;
+    const float health = GetF(me + g_f[2].at), most = GetF(me + g_f[6].at);
+    if (now >= g_roam.healAt && health < most) {
+        g_roam.healAt = now + 50;
+        Code c;
+        c.Float(most - health);
+        ScriptCall(me, NameOfText("AddHealth"), c);
+    }
+    const float x = GetF(me + g_f[3].at), y = GetF(me + g_f[3].at + 4);
+    float dx = g_roam.spots[g_roam.at] - x, dy = g_roam.spots[g_roam.at + 1] - y;
+    const float far_ = std::hypot(dx, dy);
+    if (!g_roam.spotAt) g_roam.spotAt = now;
+    if (far_ < 80 || now - g_roam.spotAt > 9000) {
+        if (far_ >= 80) Log("bot: could not walk to %.0f %.0f, at %.0f %.0f", g_roam.spots[g_roam.at], g_roam.spots[g_roam.at + 1], x, y);
+        g_roam.at = (g_roam.at + 2) % g_roam.spots.size(), g_roam.spotAt = now;
+        return;
+    }
+    float* v = reinterpret_cast<float*>(static_cast<uintptr_t>(me + g_speed.at));
+    v[0] = dx / far_ * 260, v[1] = dy / far_ * 260;
+    uint32_t near_ = 0;
+    float best = 1e9f;
+    for (uint32_t p : Pawns()) {
+        char cls[64] = "";
+        if (p == me || GetF(p + g_f[2].at) <= 0 || !NameText(NameNumber(ClassOf(p)), cls, sizeof cls) || strstr(cls, "Scout") || strstr(cls, "Camera") || strstr(cls, "Bot")) continue;
+        const float d = std::hypot(GetF(p + g_f[3].at) - x, GetF(p + g_f[3].at + 4) - y);
+        if (d < best) best = d, near_ = p;
+    }
+    if (!near_) return;
+    const uint32_t c = PlayerController();
+    if (c) reinterpret_cast<int*>(static_cast<uintptr_t>(c + g_f[7].at))[1] = static_cast<int>(std::atan2(GetF(near_ + g_f[3].at + 4) - y, GetF(near_ + g_f[3].at) - x) * 10430.378f);
+    if (g_roam.hit > 0 && best < 1200 && now >= g_roam.hitAt) {
+        g_roam.hitAt = now + 3000;
+        char line[64], *next = nullptr;
+        auto all = Pawns();
+        for (size_t i = 0; i < all.size(); ++i) if (all[i] == near_) snprintf(line, sizeof line, "call foe:%u TakeSimpleDamage b17 f%.0f f1 ome", static_cast<unsigned>(i), g_roam.hit);
+        (void)next;
+        g_lines.push_back(line);
+    }
+}
+
 void Do(char* line)
 {
     std::vector<char*> w;
@@ -129,6 +178,11 @@ void Do(char* line)
     std::string what = w[0];
     if (what == "wait") g_waitUntil = GetTickCount64() + atoi(w[1]);
     else if (what == "foes") ListPawns();
+    else if (what == "roam" && w.size() >= 5) {
+        g_roam = Roam();
+        g_roam.until = GetTickCount64() + atoi(w[1]) * 1000ull, g_roam.hit = static_cast<float>(atof(w[2]));
+        for (size_t i = 3; i + 1 < w.size(); i += 2) g_roam.spots.push_back(static_cast<float>(atof(w[i]))), g_roam.spots.push_back(static_cast<float>(atof(w[i + 1])));
+    }
     else if (what == "body" && w.size() >= 2) TestBody(w[1], w.size() > 2 ? w[2] : "", w.size() > 3 ? atoi(w[3]) : 0);
     else if (what == "look" && w.size() >= 3) {  // look YAW PITCH
         uint32_t c = PlayerController();
@@ -387,6 +441,7 @@ void TestBot(void* engine)
             if (!g_f[1].at || !g_f[9].at) FindFields(g_f, sizeof g_f / sizeof g_f[0]);
         }
     }
+    Roams(now);
     while (g_next < g_lines.size() && now >= g_waitUntil) {
         char line[512];
         strcpy_s(line, g_lines[g_next++].c_str());

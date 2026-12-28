@@ -2,23 +2,62 @@
 // Enemies the two games share. Both games think for every enemy; the host's
 // count of its health is the true one, and the game of the player it is busy
 // with says where it stands. This part is only the bookkeeping: no game calls.
+#include "gait.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <deque>
 #include <map>
+#include <set>
 #include <vector>
 
-constexpr uint8_t kStates4 = 15, kStanceAt = 4, kIsSister = 64, kIsReady = 128;  // FoeReport.states: the four states, then the stance
+constexpr uint8_t kStates4 = 15, kStanceAt = 4, kIsSister = 64, kIsReady = 128, kCowers = 128;  // FoeReport.states: the four states, then the stance; the last bit of one who is no sister to be saved: under fire
 constexpr uint8_t kPlacedByFriend = 1, kAngry = 2, kDead = 4, kFixed = 8, kHacked = 16, kHackedHere = 32, kOff = 64, kFellHere = 128;  // FoeReport.flags; kHackedHere: by this very player
 
 #pragma pack(push, 1)
-struct FoeReport { uint64_t id; float at[3]; int16_t yaw; float health; uint8_t flags, states, turns, left[4], marked; };  // left: tenths of a second each state still lasts
+struct FoeReport { uint64_t id; float at[3]; int16_t yaw; float health; uint8_t flags, states, turns, left[4], marked; uint32_t act; uint16_t actAt; };  // left: tenths of a second each state still lasts; act: the move it makes, by its name
 struct FoeHurt { uint32_t number; uint64_t id; float amount; uint8_t kill; };
 #pragma pack(pop)
 
+// The big ones go by the moves they make: a dash carries them across the room. Each game
+// picks its own, and one that is only following would dash one way and be drawn the other.
+// So it makes the move it makes in the friend's game, as far into it.
+constexpr float kNextWord = 120.0f;     // ms from one word of the friend's to the next, and a little
+constexpr uint16_t kActLoops = 0x8000;  // FoeReport.actAt: over and over; the rest is 1/50 s into it
+struct ActPlay {
+    enum Do { kLeave, kPlay, kEnd };
+    // One frame. `here`: what this game has it do now, 0 for nothing but walking.
+    Do Step(uint32_t want, float at, bool loops, uint32_t here, uint64_t now, bool only = true)
+    {
+        if (!want) {  // a loop of the friend's has to be ended; anything else may be its own
+            const bool theirs = act && act == here && loop_;
+            act = 0;
+            return here && (only || theirs) ? kEnd : kLeave;
+        }
+        loop_ = loops;
+        const int64_t began = static_cast<int64_t>(now) - static_cast<int64_t>(at * 1000);
+        const bool same = want == act && (loops || (began - began_ < 400 && began_ - began < 400));
+        if (here == want) { act = want, began_ = began; return kLeave; }
+        if (same && !here && !loops) return kLeave;  // it has come to its end here
+        if (same && now - playedAt_ < 200) return kLeave;
+        act = want, began_ = began, playedAt_ = now;
+        return kPlay;
+    }
+    uint32_t act = 0;
+
+private:
+    int64_t began_ = 0;
+    uint64_t playedAt_ = 0;
+    bool loop_ = false;
+};
+
 struct Foe {                    // as it is in this game, this frame
+    bool copies = false;        // one that goes on legs: it makes the friend's moves
+    bool big = false;           // and none of its own meanwhile
+    uint32_t act = 0;           // the move it makes
+    float actAt = 0;            // seconds into it
+    bool actLoops = false;
     bool isBot = false;         // one that flies
     float byOthers = 0;         // health it lost to other enemies since the last look
     uint64_t id = 0;            // the same in both games
@@ -28,6 +67,8 @@ struct Foe {                    // as it is in this game, this frame
     bool angry = false;         // fighting, rather than waiting or acting out a scene
     bool fixed = false;         // a turret or camera: never moved
     bool acting = false;        // part of a scene that plays out by itself in each game
+    bool route = false;         // the sister who is walked along: each game's script sends her from stop to stop
+    bool cowers = false;        // and she is under fire here: she runs to hide behind this game's own player
     bool hacked = false;        // a machine on the players' side
     bool off = false;           // such a bot, switched off with the use key
     uint8_t stance = 0;         // a Spider Splicer: 0 on its feet, 1 on a wall or ceiling, 2 in a leap
@@ -37,6 +78,8 @@ struct Foe {                    // as it is in this game, this frame
     uint8_t states = 0;         // on fire, frozen, enraged, shocked: one bit each
     float left[4] = {};         // for how many seconds more
     float marked = 0;           // the bots are after it for so long, by Security Bullseye
+    bool boss = false;          // Fontaine: never killed by the count of health, his fight is brought to its end by boss.h
+    bool own = false;           // and right now only this game's concern
 };
 
 struct FoeOrder {               // what to do to it in this game
@@ -53,6 +96,12 @@ struct FoeOrder {               // what to do to it in this game
     float goal[3] = {};         // where it is in the other game
     int16_t yaw = 0;
     bool turned = false;        // and facing that way
+    bool stay = false;          // it does not walk by itself: it is moved
+    bool acts = false;          // it makes the friend's moves, not its own
+    uint32_t act = 0;           // and this is the one; 0 for none
+    float actAt = 0;
+    bool actLoops = false;
+    Heading side = kForward;       // which way that is, seen from the way it faces
     float walk = 0;             // its legs stand still while it is moved: walk it, this fast
 };
 
@@ -238,20 +287,36 @@ public:
     static constexpr uint64_t kTakesOff = 6000;   // for how long a bot switched on is left to rise
     static constexpr uint64_t kBodyFalls = 8000;  // for how long after a death the two bodies are brought together
     explicit FoeBook(bool host) : host_(host) {}
+    void Down(bool me, bool kin) { down_[0] = me, down_[1] = kin; }  // on the floor, or watching
 
     // One frame: what this game has, and where the two players are. `kin` is null
     // while the friend is not in this level.
-    FoeOrder Step(const Foe& f, const float me[3], const float* kin, uint64_t now, float seconds)
+    FoeOrder Step(const Foe& given, const float me[3], const float* kin, uint64_t now, float seconds)
     {
-        Entry& e = book_[f.id];
+        Entry& e = book_[given.id];
+        Foe f = given;
+        // Under fire the sister leaves her route and hides behind a player, each game's own.
+        // While that lasts in either game, the one that leads settles where she is and what
+        // she does, and the other shows just that. Her route goes on from there.
+        if (f.route) escorted_.insert(f.id);
+        const bool cowers = f.route && f.health > 0 && (f.cowers || (e.reported && now - e.reportAt < 700 && (e.report.states & kCowers)));
+        if (cowers) f.copies = true, f.route = false;
         FoeOrder o;
         const bool alive = f.health > 0;
         const bool first = !e.known;
         if (first) e.knownAt = now, e.known = true, e.seen = f.health, e.dead = !alive;
         e.seenAt = now;
         // How fast it goes by itself, apart from being moved.
+        for (int i = 0; i < 2 && !first && seconds > 0; ++i)
+            e.legs[i] += ((f.at[i] - e.stood[i]) / seconds - e.legs[i]) * (1.0f - std::exp(-6.0f * seconds));
         if (!first && seconds > 0) e.own += (std::hypot(f.at[0] - e.stood[0], f.at[1] - e.stood[1]) / seconds - e.own) * (1.0f - std::exp(-6.0f * seconds));
         memcpy(e.stood, f.at, sizeof e.stood);
+
+        // His health goes up and down as he sits and gets up; none of that is a hit.
+        if (f.boss && (f.own || !kin)) {
+            e.seen = f.health, e.hurts.clear(), e.closing = false, e.apartSince = 0, e.dead = false;
+            return o;
+        }
 
         // Damage done here since the last frame.
         if (kin && !e.dead) {
@@ -277,7 +342,8 @@ public:
                 e.hurtAt[1] = now;
                 if (!alive || e.killed) continue;
                 float left = (o.health >= 0 ? o.health : f.health) - h.amount;
-                if (h.kill || left <= 0) o.kill = true;
+                if (f.boss) o.health = (std::max)(1.0f, left);
+                else if (h.kill || left <= 0) o.kill = true;
                 else o.health = left;
                 o.anger = !f.angry;
             }
@@ -291,6 +357,7 @@ public:
             if (!(e.report.flags & kDead)) e.deadAt = 0;
             else if (!e.deadAt) e.deadAt = now;
             // Someone who dies in a scene does so in this game's scene too, a little later.
+            if ((e.report.flags & kDead) && alive && f.boss) return o;
             if ((e.report.flags & kDead) && alive) o.kill = !f.acting || now - e.deadAt > 20000;
             else if (alive && !e.dead) {
                 float want = e.report.health;
@@ -407,7 +474,10 @@ public:
             if (there && !f.angry && now - e.angerAt > 1000) o.anger = true, e.angerAt = now;
             // Fights stay together all the time, and calm ones nearly so. One in a scene is
             // left to it, as it plays out by itself in each game, unless it has strayed far.
-            const float loose = f.acting ? 250.0f : 100.0f, close = f.acting ? 60.0f : 35.0f;
+            // The sister on her route has to get to each stop herself, or this game's script
+            // does not go on; the two are often a stop apart for a moment.
+            const bool scene = f.acting || f.route;
+            const float loose = f.route ? 300.0f : f.acting ? 250.0f : 100.0f, close = scene ? 60.0f : 35.0f;
             // One that climbs is led by its own game along the walls: pulled at, or set
             // upright, it falls and twitches. Only along the same ceiling, or if it is lost.
             const uint8_t stance = e.report.states >> kStanceAt & 3;
@@ -433,26 +503,66 @@ public:
             e.astraySince = 0;
             if (far2 < loose * loose) e.apartSince = 0;
             else if (!e.apartSince) e.apartSince = now;
-            const bool goes = e.pace > 30 && !f.acting;  // on the way there: not let go again and again
-            const float near_ = goes ? 5.0f : 30.0f;
+            const bool goes = e.pace > 30 && !scene;  // on the way there: not let go again and again
+            const float near_ = goes || (f.copies && there && f.angry && e.pace > 30) ? 5.0f : 30.0f;
             if (far2 < close * close && !goes) e.closing = false;
-            else if (e.apartSince && now - e.apartSince > (f.acting ? 4000u : 500u)) e.closing = true;
-            if (((there && f.angry) || e.closing) && far2 > near_ * near_) {
+            else if (e.apartSince && now - e.apartSince > (scene ? 4000u : 500u)) e.closing = true;
+            if (((there && f.angry && !f.route) || e.closing) && far2 > near_ * near_) {
                 float part = far2 > 700.0f * 700.0f ? 1.0f : 1.0f - std::exp(-5.0f * seconds);
                 o.move = true;
                 for (int i = 0; i < 3; ++i) o.goal[i] = e.report.at[i], o.to[i] = f.at[i] + d[i] * part;
                 o.turned = part == 1.0f || !f.angry;
                 o.yaw = o.turned ? e.report.yaw : f.yaw;
             }
-            Legs(e, f, o, e.closing || (there && f.angry), now);
+            // The sister on her route: both games walk her the same way, so the one that is
+            // ahead is held back a little and the other hurried. Where she stands in one game,
+            // or goes another way, she is let be until she has caught up with her script.
+            if (f.route && !o.move && far2 > 40.0f * 40.0f && far2 < 700.0f * 700.0f && e.pace > 30 && e.own > 30
+                && e.legs[0] * e.went[0] + e.legs[1] * e.went[1] > 0.7f * std::hypot(e.legs[0], e.legs[1]) * std::hypot(e.went[0], e.went[1])) {
+                const float part = 1.0f - std::exp(-1.5f * seconds);
+                o.move = true, o.turned = false, o.yaw = f.yaw;
+                for (int i = 0; i < 3; ++i) o.goal[i] = e.report.at[i], o.to[i] = f.at[i] + d[i] * part;
+            }
+            // In a fight always; one that wanders, while it is on the way to where it should be.
+            const bool wanders = !there && !f.angry && e.closing && goes;
+            o.stay = f.copies && ((there && f.angry) || wanders || cowers) && !f.acting && !(f.states & 10);
+            // Walks and dashes carry the one who makes them. Here it is carried by the friend's
+            // word alone: evenly from where it was put to where it is there, in the time
+            // until the next word.
+            float slides = 0;
+            if (o.stay && far2 < 700.0f * 700.0f) {
+                float off2 = 0;
+                for (int i = 0; i < 3; ++i) off2 += (e.placed[i] - f.at[i]) * (e.placed[i] - f.at[i]);
+                if (!e.glued || off2 > 250.0f * 250.0f) memcpy(e.placed, f.at, sizeof e.placed), e.glued = true, e.fromReport = 0;
+                if (e.fromReport != e.reportAt) memcpy(e.from, e.placed, sizeof e.from), e.fromAt = now, e.fromReport = e.reportAt;
+                const float t = (std::min)(1.0f, (now - e.fromAt) / kNextWord);
+                off2 = 0;
+                for (int i = 0; i < 3; ++i) {
+                    e.placed[i] = e.from[i] + (e.report.at[i] - e.from[i]) * t;
+                    o.to[i] = e.placed[i], o.goal[i] = e.report.at[i], off2 += (o.to[i] - f.at[i]) * (o.to[i] - f.at[i]);
+                }
+                o.move = off2 > 0.25f, o.turned = false, o.yaw = f.yaw;
+                const float dx = e.report.at[0] - e.from[0], dy = e.report.at[1] - e.from[1];
+                if (t < 1) slides = std::hypot(dx, dy) / (kNextWord * 0.001f);
+                if (slides > 30) e.way = HeadingOf(static_cast<int16_t>(static_cast<int>(std::atan2(dy, dx) * 10430.378f) - f.yaw), e.way);
+            } else e.glued = false;
+            e.slide += (slides - e.slide) * (1.0f - std::exp(-15.0f * seconds));
+            Legs(e, f, o, e.closing || (there && f.angry && !f.route), now);
             if (o.move) memcpy(e.stood, o.to, sizeof e.stood);
             // In a fight it looks at whom it is after in the friend's game, not in this one.
-            if ((there && f.angry && !f.acting) || (goes && o.move && !f.angry)) {
+            if ((there && f.angry && !scene) || cowers || (goes && (o.move || o.stay) && !f.angry)) {
                 const float off = static_cast<int16_t>(e.report.yaw - e.face);
                 if (now - e.facedAt > 500 || std::fabs(off) > 16000) e.face = e.report.yaw;
                 else e.face = static_cast<int16_t>(e.face + static_cast<int>(off * (1.0f - std::exp(-14.0f * seconds))));
                 e.facedAt = now;
                 o.turned = true, o.yaw = e.face;
+            }
+            if (o.stay && f.angry) {
+                o.acts = true, o.act = e.report.act;
+                o.actAt = (e.report.actAt & ~kActLoops) / 50.0f + (now - e.reportAt) * 0.001f;
+                o.actLoops = (e.report.actAt & kActLoops) != 0;
+                if (o.act && (f.act || o.act != e.lastAct)) o.walk = 0, e.walking = false, e.glidesSince = 0;
+                e.lastAct = o.act;
             }
             if (f.throws && there) o.turned = true, o.yaw = e.report.yaw;
         }
@@ -487,11 +597,12 @@ public:
                                                  (f.fixed ? kFixed : 0) | (f.hacked ? kHacked : 0) | (e.hackedHere ? kHackedHere : 0) | ((f.hacked ? e.off : f.off) ? kOff : 0) |
                                                  (f.health <= 0 && e.lived && e.mine && !e.killed ? kFellHere : 0));
             if (!host_ && !e.tell && !f.states && !f.off && f.marked <= 0 && !f.angry && !f.ready && e.byFriend && !(flags & kFellHere)) continue;  // the host places that one
-            FoeReport r = {f.id, {f.at[0], f.at[1], f.at[2]}, f.yaw, f.health, flags, static_cast<uint8_t>((f.states & kStates4) | (f.stance & 3) << kStanceAt | (f.sister ? kIsSister : 0) | (f.ready ? kIsReady : 0)), e.turns, {}};
+            FoeReport r = {f.id, {f.at[0], f.at[1], f.at[2]}, f.yaw, f.health, flags, static_cast<uint8_t>((f.states & kStates4) | (f.stance & 3) << kStanceAt | (f.sister ? kIsSister : 0) | (f.ready ? kIsReady : 0) | (f.route && f.cowers ? kCowers : 0)), e.turns, {}};
             for (int i = 0; i < 4; ++i)
                 if (i == 0 && f.marked > 0) r.marked = static_cast<uint8_t>((std::max)(1.0f, (std::min)(255.0f, f.marked * 4)));
             for (int i = 0; i < 4; ++i)
                 if (f.states & 1 << i) r.left[i] = static_cast<uint8_t>((std::max)(1.0f, (std::min)(255.0f, f.left[i] * 10)));
+            if ((f.copies || (f.route && f.cowers)) && f.angry) r.act = f.act, r.actAt = static_cast<uint16_t>((std::min)(32000.0f, f.actAt * 50)) | (f.actLoops ? kActLoops : 0);
             out.push_back(r);
         }
         // Killed in this visit and already gone from the level.
@@ -515,6 +626,9 @@ public:
         // How fast it goes in the friend's game.
         if (!e.reported || now - e.reportAt > 700) e.pace = 0, e.pacedAt = now;
         else if (now - e.pacedAt >= 60) {
+            for (int i = 0; i < 2; ++i) e.went[i] += (r.at[i] - e.pacedFrom[i] - e.went[i]) * 0.5f;
+            if (std::hypot(e.went[0], e.went[1]) > 1)
+                e.side = HeadingOf(static_cast<int16_t>(static_cast<int>(std::atan2(e.went[1], e.went[0]) * 10430.378f) - r.yaw), e.side);
             const float gone = std::hypot(r.at[0] - e.pacedFrom[0], r.at[1] - e.pacedFrom[1]) / ((now - e.pacedAt) * 0.001f);
             e.pace += ((gone > 900 ? 0 : gone) - e.pace) * 0.4f, e.pacedAt = now;
         }
@@ -688,7 +802,11 @@ private:
         uint64_t facedAt = 0, astraySince = 0;
         uint64_t deadAt = 0, fellAt = 0, pushedAt = 0;
         bool lived = false, driftSaid = false, walking = false;
-        float pace = 0, own = 0, pacedFrom[3] = {}, stood[3] = {};
+        float pace = 0, own = 0, pacedFrom[3] = {}, stood[3] = {}, went[2] = {}, legs[2] = {}, slide = 0, placed[3] = {}, from[3] = {};
+        bool glued = false;
+        uint64_t fromAt = 0, fromReport = 0;
+        Heading side = kForward, way = kForward;
+        uint32_t lastAct = 0;
         uint64_t pacedAt = 0, glidesSince = 0, readySince = 0, markAt = 0, sleepAt = 0, upSince = 0;
         int readies = 0;
         int drift = 0, retold = 0;
@@ -706,26 +824,35 @@ private:
     // Its own game thinks it stands still while it is moved: it would glide.
     static void Legs(Entry& e, const Foe& f, FoeOrder& o, bool led, uint64_t now)
     {
-        if (!led || f.acting || (f.states & 10) || e.pace < 20) e.walking = false, e.glidesSince = 0;
+        const float pace = o.stay ? e.slide : e.pace;
+        if (!led || f.acting || (f.states & 10) || pace < 20) e.walking = false, e.glidesSince = 0;
         else if (!e.walking) {
-            if (!o.move || e.pace < 35 || e.own > e.pace * 0.4f) e.glidesSince = 0;
+            if (pace < 35 || (!o.stay && (!o.move || e.own > e.pace * 0.4f))) e.glidesSince = 0;
             else if (!e.glidesSince) e.glidesSince = now;
-            else if (now - e.glidesSince > 250) e.walking = true;
+            else if (now - e.glidesSince > (f.copies ? 80u : 250u)) e.walking = true;
         }
-        o.walk = e.walking ? e.pace : 0;
+        o.walk = e.walking ? pace : 0, o.side = o.stay ? e.way : e.side;
     }
 
     // The host settles whose game places it: the player who last hurt it, or else the
     // one it is after while the other game has it calm, or else whoever is clearly nearer.
     void Decide(Entry& e, const Foe& f, const float me[3], const float* kin, uint64_t now)
     {
+        if (down_[0] != down_[1]) {  // only one of the two is on their feet: that one it is
+            if (e.byFriend != down_[0]) e.byFriend = down_[0], e.ownerAt = now;
+            return;
+        }
         if (e.ownerAt && now - e.ownerAt < 1000) return;
+        const bool escorted = escorted_.count(f.id) != 0;  // hers is the nearer player, whoever shoots at her
         float mine = 0, theirs = 0;
         for (int i = 0; i < 3; ++i) mine += (f.at[i] - me[i]) * (f.at[i] - me[i]), theirs += (f.at[i] - kin[i]) * (f.at[i] - kin[i]);
         bool friends = e.byFriend;
+        // Not in the middle of a move, or it breaks off.
+        if (f.copies && (e.byFriend ? e.report.act : f.act) && e.ownerAt && now - e.ownerAt < 6000) return;
         const bool told = e.reported && now - e.reportAt < 700, there = told && (e.report.flags & kAngry);
         uint64_t last = e.hurtAt[0] > e.hurtAt[1] ? e.hurtAt[0] : e.hurtAt[1];
-        if (last && now - last < 6000) friends = e.hurtAt[1] > e.hurtAt[0];
+        if (escorted) friends = theirs < mine * 0.5f || (friends && !(mine < theirs * 0.5f));
+        else if (last && now - last < 6000) friends = e.hurtAt[1] > e.hurtAt[0];
         else if (f.angry != there && (told || f.angry)) friends = there;
         else if (theirs < mine * 0.5f) friends = true;
         else if (mine < theirs * 0.5f) friends = false;
@@ -741,9 +868,10 @@ private:
         if (unsent_.size() < 500) unsent_.push_back({++numbered_, id, amount, static_cast<uint8_t>(kill)});
     }
 
-    bool host_, news_ = false;
+    bool host_, news_ = false, down_[2] = {};
     uint64_t heardAt_ = 0, heardSince_ = 0;  // the last word of any; since when without a gap
     std::map<uint64_t, Entry> book_;
+    std::set<uint64_t> escorted_;
     std::deque<FoeHurt> unsent_;
     uint32_t numbered_ = 0, taken_ = 0;
 };

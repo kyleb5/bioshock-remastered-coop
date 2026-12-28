@@ -1,5 +1,8 @@
 // Two players going down and getting up, without a game.
 #include "../src/downed.h"
+#include "../src/lie.h"
+#include <algorithm>
+#include <vector>
 #include <cstdio>
 
 static int failures = 0;
@@ -13,8 +16,53 @@ static L::Event Go(L& me, float seconds, bool present, uint8_t kin, bool beside)
     return L::None;
 }
 
+// Rooms made of walls, each a line on the floor. Somebody falls in one of them.
+struct Wall { float a[2], b[2]; };
+static float Open(const std::vector<Wall>& walls, float x, float y, float angle, float most)
+{
+    const float dx = std::cos(angle), dy = std::sin(angle);
+    for (const Wall& w : walls) {
+        const float ex = w.b[0] - w.a[0], ey = w.b[1] - w.a[1], cross = dx * ey - dy * ex;
+        if (std::fabs(cross) < 1e-6f) continue;
+        const float t = ((w.a[0] - x) * ey - (w.a[1] - y) * ex) / cross, u = ((w.a[0] - x) * dy - (w.a[1] - y) * dx) / cross;
+        if (t >= 0 && u >= 0 && u <= 1) most = (std::min)(most, t);
+    }
+    return most;
+}
+static Lay Falls(const std::vector<Wall>& walls, float yaw)
+{
+    return LayOut([&](float angle, float ahead, float right) {
+        return Open(walls, ahead * std::cos(yaw) - right * std::sin(yaw), ahead * std::sin(yaw) + right * std::cos(yaw), yaw + angle, 130);
+    });
+}
+// How far any part of the body is through a wall, seen from where it fell.
+static float Through(const std::vector<Wall>& walls, float yaw, const Lay& l)
+{
+    const float way = yaw + l.turn, c = std::cos(way), s = std::sin(way), mx = l.ahead * c - l.right * s, my = l.ahead * s + l.right * c;
+    float worst = 0;
+    for (float along : {96.0f, 50.0f, 0.0f, -49.0f}) for (float side : {-58.0f, 0.0f, 58.0f}) {
+        const float px = mx + along * c - side * s, py = my + along * s + side * c, off = std::hypot(px, py);
+        worst = (std::max)(worst, off - Open(walls, 0, 0, std::atan2(py, px), off));
+    }
+    return worst;
+}
+
 int main()
 {
+    {   // in the open, against a wall, in a corner, in a passage, whichever way they face
+        const std::vector<Wall> rooms[] = {{{{40, -900}, {40, 900}}}, {{{40, -900}, {40, 900}}, {{-900, 45}, {900, 45}}}, {{{-900, -70}, {900, -70}}, {{-900, 70}, {900, 70}}}};
+        int moved = 0;
+        float before = 0, worst = 0;
+        for (int i = 0; i < 64; ++i) {
+            const float yaw = i * 6.2831853f / 64;
+            const Lay l = Falls({}, yaw);
+            moved += l.turn != 0 || l.ahead != 0 || l.right != 0;
+            for (const auto& w : rooms) before = (std::max)(before, Through(w, yaw, Lay())), worst = (std::max)(worst, Through(w, yaw, Falls(w, yaw)));
+        }
+        printf("      through a wall: %.0f before, %.0f now\n", before, worst);
+        Check(!moved, "a friend lying in the open stays as they fell");
+        Check(before > 40 && worst < 4, "by a wall, in a corner or a passage they lie clear of it");
+    }
     { L a; Check(a.Fall() && a.state == L::Down && LifeDown(a.Told()), "out of health: down, not dead");
       Check(!a.Fall(), "hits while down do nothing more");
       Check(Go(a, 8, true, 0, true) == L::HelpedUp && a.state == L::Up, "a friend holding the key gets them up");

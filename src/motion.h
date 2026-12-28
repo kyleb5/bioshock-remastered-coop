@@ -28,6 +28,7 @@ public:
         Ease(ahead_, s.ahead, 10, seconds);
         Ease(right_, s.right, 10, seconds);
         Acting(seconds, s);
+        needle_ = s.weapon == kNeedle ? needle_ + seconds : 0;
         Pose p = OnFeet(seconds, s);
 
         // Down, helping, and the ways in and out of both.
@@ -188,6 +189,16 @@ private:
             set(l, aim, V{42, 1, -15 + bob + breath} + kick + drop, {0, -0.7f, -1}, {0.55f, 0.7f, 0.35f}, {-0.3f, -0.75f, 0.6f}, 40);
         } else if (s.weapon == kWrench) {
             set(r, body, {17, 21, -29 + bob * 1.4f + breath + pitch_ * 0.08f}, {-0.8f, 0.5f, -0.8f}, {1, -0.2f, 0.12f}, {-0.1f, 0.1f, 1}, 58);
+        } else if (s.weapon == kNeedle) {
+            // Drawn back in both hands, driven in with the whole body behind it, and held there.
+            const float in = Smooth((needle_ - 0.3f) / 0.18f), press = std::sin(clock_ * 5) * in;
+            const V to = Mix(V{10, 15, -20}, V{34 + press, 7, -14}, in);
+            set(r, body, to, {-0.8f, 0.7f, -0.6f}, {1, -0.1f, 0.05f}, {0, 0.05f, 1}, 50);
+            set(l, body, to + V{13, -8, 1}, {-0.1f, -0.9f, -0.8f}, {0.6f, 0.75f, 0.15f}, {-0.2f, -0.5f, 0.8f}, 44);
+            p.chestLean += Mix(-3, 13, in);
+            p.chestTurn += Mix(16, -6, in);
+            p.headTurn -= Mix(14, -5, in);
+            p.headLean -= 6 * in;
         }
         Doing(p, s, at, set, body, aim);
     }
@@ -417,7 +428,7 @@ private:
     }
 
     float clock_ = 0, phase_ = 0, crouch_ = 0, air_ = 0, pitch_ = 0, ahead_ = 0, right_ = 0;
-    float moving_ = 0, stepping_ = 0, into_ = 0, feetYaw_ = 0, kick_ = 0, done_ = 0;
+    float moving_ = 0, stepping_ = 0, into_ = 0, feetYaw_ = 0, kick_ = 0, done_ = 0, needle_ = 0;
     float since_ = 0, helped_ = 0, help_ = 0;
     int count_ = -1;
     uint8_t doing_ = 0;

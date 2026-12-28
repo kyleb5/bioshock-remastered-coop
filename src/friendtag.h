@@ -8,8 +8,8 @@
 
 // What is in the hands.
 enum Weapon : uint8_t { kNoWeapon, kWrench, kPistol, kMachineGun, kShotgun, kGrenadeLauncher, kCrossbow, kChemThrower,
-                        kCamera, kWeapons };
-inline bool IsGun(uint8_t w) { return w > kWrench && w != kCamera && w < kWeapons; }
+                        kCamera, kNeedle, kWeapons };  // the needle is the one for Fontaine
+inline bool IsGun(uint8_t w) { return w > kWrench && w < kCamera; }
 
 // From the name of the held thing's class, such as "MachineGunAndStandardBullet".
 inline Weapon WeaponOf(const std::string& cls)
@@ -39,7 +39,7 @@ inline uint8_t PlasmidOf(const std::string& cls)
 inline const char* InHand(uint8_t weapon, uint8_t plasmid)
 {
     static const char* const guns[kWeapons] = {"", "WRENCH", "PISTOL", "MACHINE GUN", "SHOTGUN", "GRENADE LAUNCHER", "CROSSBOW",
-                                               "CHEMICAL THROWER", "RESEARCH CAMERA"};
+                                               "CHEMICAL THROWER", "RESEARCH CAMERA", "ADAM NEEDLE"};
     if (weapon > kNoWeapon && weapon < kWeapons) return guns[weapon];
     return plasmid < kPlasmidKinds ? kPlasmids[plasmid].shown : "";
 }

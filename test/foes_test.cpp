@@ -192,6 +192,28 @@ int main()
         }
         Check(b.book.Missing(t, 700).empty() && b.foes[1].at[0] < 540, "and once matched it stands where it should");
     }
+    {   // one of the two goes down right beside the enemies: they belong to the one still standing
+        Side a(true, 0), b(false, 5000);
+        a.foes = b.foes = {Make(61, 100, 100), Make(62, 5100, 100)};
+        uint64_t t = 1000;
+        auto go = [&](int n) { for (int i = 0; i < n; ++i, t += 16) { a.Frame(b.me, t), b.Frame(a.me, t);
+            if (i % 6) continue;
+            for (auto& r : a.book.Reports(a.foes)) b.book.Take(r, t);
+            for (auto& r : b.book.Reports(b.foes)) a.book.Take(r, t);
+            for (auto& u : b.book.Hurts()) a.book.TakeHurt(u); } };
+        go(200);
+        Check(!a.book.PlacedByFriend(61) && a.book.PlacedByFriend(62), "each has the enemies near them");
+        a.foes[0].health -= 10;  // struck a moment before
+        a.book.Down(true, false), b.book.Down(false, true);
+        go(30);
+        Check(a.book.PlacedByFriend(61) && a.book.PlacedByFriend(62) && !b.book.PlacedByFriend(61), "host down: the friend has them all, at once");
+        a.book.Down(false, true), b.book.Down(true, false);
+        go(30);
+        Check(!a.book.PlacedByFriend(61) && !a.book.PlacedByFriend(62) && b.book.PlacedByFriend(62), "friend down: the host has them all");
+        a.book.Down(false, false), b.book.Down(false, false);
+        go(200);
+        Check(!a.book.PlacedByFriend(61) && a.book.PlacedByFriend(62), "both up: each the near ones again");
+    }
     {   // a friend's shock on an enemy the host's game places
         Side a(true, 0), b(false, 5000);
         a.foes = b.foes = {Make(45, 100, 100)};
@@ -402,11 +424,122 @@ int main()
         go(100, 100);
         Check(!o.walk, "as is one in a scene");
     }
+    {   // the escorted sister gets to a stop 220 away by herself, but does not stay behind for good
+        FoeBook b(false);
+        Foe f = Make(78, 0, 100, false);
+        f.at[0] = 220, f.route = true;
+        const float me[3] = {}, kin[3] = {900, 0, 0};
+        uint64_t t = 1000;
+        int pulled = 0;
+        auto go = [&](float there, int n) {
+            for (int i = pulled = 0; i < n; ++i, t += 16) {
+                if (i % 6 == 0) b.Take({78, {there, 0, 0}, 0, 100, static_cast<uint8_t>(f.angry ? kAngry : 0), 0, 0, {}}, t);
+                const FoeOrder o = b.Step(f, me, kin, t, 0.016f);
+                if (o.move) memcpy(f.at, o.to, sizeof f.at), ++pulled;
+            }
+        };
+        go(0, 600);
+        Check(!pulled, "the sister on her route is not held back from her next stop");
+        f.angry = true;
+        go(0, 600);
+        Check(!pulled, "nor when she is under attack");
+        // On the same leg of the way the two draw level; past each other they are let be.
+        auto walks = [&](float there, float mine, int n) {
+            for (int i = pulled = 0; i < n; ++i, t += 16, there += 3.2f) {
+                if (i % 6 == 0) b.Take({78, {there, 0, 0}, 0, 100, kAngry, 0, 0, {}}, t);
+                const FoeOrder o = b.Step(f, me, kin, t, 0.016f);
+                if (o.move) memcpy(f.at, o.to, sizeof f.at), ++pulled;
+                f.at[0] += mine;
+            }
+            return there;
+        };
+        f.at[0] = 300;
+        float there = walks(0, 3.2f, 300);
+        Check(pulled > 30 && std::fabs(f.at[0] - there) < 80, "walking the same way the two sisters draw level");
+        f.at[0] = there + 200;
+        there = walks(there, -3.2f, 40);
+        Check(pulled < 25, "one that goes the other way to her stop is let go there");
+        f.at[0] = 220, go(0, 200), f.at[0] = 220;
+        go(-300, 600);
+        Check(pulled && std::fabs(f.at[0] + 300) < 100, "left far behind she is brought along");
+        b.Take({78, {-300, 0, 0}, 0, 0, kDead, 0, 0, {}}, t);
+        Check(b.Step(f, me, kin, t, 0.016f).kill, "and she dies at once when she does for the friend");
+    }
+    {   // under fire she is the same in both games: the one that leads shows where she hides
+        for (int who = 0; who < 3; ++who) {  // scared in both games, only there, only here
+            FoeBook a(true), b(false);
+            Foe f = Make(79, 0, 100, true), g = f;
+            f.route = g.route = true;
+            f.cowers = who != 2, g.cowers = who != 1;
+            const float host[3] = {0, 0, 0}, guest[3] = {60, 0, 0};
+            uint64_t t = 1000;
+            float most = 0;
+            int stays = 0;
+            for (int i = 0; i < 500; ++i, t += 16) {
+                f.at[0] = i * 2.0f;                       // hides over there
+                const FoeOrder x = a.Step(f, f.at, guest, t, 0.016f), o = b.Step(g, guest, host, t, 0.016f);
+                if (x.move) most = 9999;
+                if (o.move) memcpy(g.at, o.to, sizeof g.at);
+                if (!o.stay) g.at[0] -= 5;                // here she would run the other way
+                stays += o.stay;
+                if (i % 6 == 0) { for (auto& r : a.Reports({f})) b.Take(r, t); for (auto& r : b.Reports({g})) a.Take(r, t); }
+                if (i > 60) most = (std::max)(most, std::fabs(g.at[0] - f.at[0]));
+            }
+            Check(most < 60 && stays > 450, "under fire the sister hides in one place, for both");
+            f.cowers = g.cowers = false;
+            for (int i = 0; i < 60; ++i, t += 16) {
+                a.Step(f, f.at, guest, t, 0.016f), stays = b.Step(g, guest, host, t, 0.016f).stay;
+                if (i % 6 == 0) for (auto& r : a.Reports({f})) b.Take(r, t);
+            }
+            Check(!stays, "and is let go on her way after it");
+        }
+    }
+    {   // one that follows on foot is always walked along, the way it goes, whatever its own game does with it
+        FoeBook b(false);
+        const float me[3] = {}, kin[3] = {900, 0, 0};
+        Foe f = Make(77, 100, 100, true);
+        f.copies = true;
+        uint64_t t = 1000;
+        int walked = 0, wrong = 0, stays = 0;
+        for (int i = 0; i < 300; ++i, t += 16) {
+            if (i % 6 == 0) { FoeReport r = {77, {100 - i * 3.2f, 0, 0}, 0, 100, kAngry, 0, 0, {}}; b.Take(r, t); }
+            const FoeOrder o = b.Step(f, me, kin, t, 0.016f);
+            if (o.move) memcpy(f.at, o.to, sizeof f.at);
+            if (i > 60) stays += o.stay, walked += o.walk > 0, wrong += o.walk > 0 && o.side != kBackward;
+        }
+        Check(stays == 239 && walked == 239 && !wrong, "one that steps back in the friend's game steps back here");
+        // The walk itself carries it: that comes to nothing, and it stands when the other stands.
+        int steps = 0;
+        float most = 0, jump = 0, was = f.at[0];
+        for (int i = 0; i < 400; ++i, t += 16) {
+            const float there = i < 200 ? i * 5.0f : 1000.0f;
+            if (i % 6 == 0) { FoeReport r = {77, {-860 - there, 0, 0}, 0, 100, kAngry, 0, 0, {}}; b.Take(r, t); }
+            const FoeOrder o = b.Step(f, me, kin, t, 0.016f);
+            if (o.move) memcpy(f.at, o.to, sizeof f.at);
+            if (i > 60) jump = (std::max)(jump, std::fabs(f.at[0] - was));
+            was = f.at[0];
+            if (i > 260) steps += o.walk > 0, most = (std::max)(most, std::fabs(f.at[0] + 1860));
+            if (o.walk > 0) f.at[0] += 9;
+        }
+        Check(!steps && most < 2 && jump < 9, "it is not carried off by its own steps, nor left stepping on the spot");
+    }
     {   // which animation is a walk
         const char* const all[] = {"BO_walkFWD_idle", "BO_walkFWD_agg", "BO_runFWD_agg", "BO_runFWD_Burning", "BO_walkBWD_idle", "BO_turnRIGHT90toWalk_idle", "GA_WalkFWD_Tired",
                                    "ME_WalkFWD_DragPipe", "trunk", "BO_walkLEFT_idle"};
         auto best = [&](bool angry, bool fast) { const char* b = ""; int s = 0; for (const char* n : all) if (GaitScore(n, angry, fast) > s) s = GaitScore(n, angry, fast), b = n; return std::string(b); };
         Check(best(false, false) == "BO_walkFWD_idle" && best(true, false) == "BO_walkFWD_agg" && best(true, true) == "BO_runFWD_agg", "the right walk is found by its name");
+        const char* const armed[] = {"ME_WalkBWD_A_agg", "ME_WalkRIGHT_A_agg", "ME_runLEFT_A_agg", "PI_WalkBWD_A_agg", "PI_WalkRIGHT_B_Agg", "PI_RunLEFT_agg", "PI_runFWD_agg", "GR_runFWD_A_agg", "GR_walkBWD_A_Agg"};
+        auto way = [&](bool fast, Heading side, const char* kind) { const char* b = ""; int s = 0; for (const char* n : armed) { const int k = GaitScore(n, true, fast, side, GaitOf(kind)); if (k > s) s = k, b = n; } return std::string(b); };
+        Check(way(false, kBackward, "SpawnedRangedAggressorPistol") == "PI_WalkBWD_A_agg" && way(false, kRightward, "SpawnedRangedAggressorPistol") == "PI_WalkRIGHT_B_Agg" &&
+              way(true, kLeftward, "SpawnedRangedAggressorPistol") == "PI_RunLEFT_agg" && way(true, kForward, "SpawnedRangedAggressorPistol") == "PI_runFWD_agg" &&
+              way(false, kBackward, "SpawnedMeleeThug") == "ME_WalkBWD_A_agg" && way(false, kBackward, "SpawnedGrenadier") == "GR_walkBWD_A_Agg", "each steps back and aside with its own weapon");
+        Check(HeadingOf(0, kForward) == kForward && HeadingOf(-32768, kForward) == kBackward && HeadingOf(16384, kForward) == kRightward && HeadingOf(-16384, kForward) == kLeftward &&
+              HeadingOf(9000, kForward) == kForward && HeadingOf(9000, kRightward) == kRightward && HeadingOf(23000, kBackward) == kBackward && HeadingOf(-9000, kRightward) == kLeftward, "the way it goes, seen from the way it faces");
+        for (int off = -32768; off < 32768; off += 64) for (int had = 0; had < kHeadings; ++had) {
+            const Heading s = HeadingOf(static_cast<int16_t>(off), static_cast<Heading>(had));
+            const int off90 = s == kForward ? 0 : s == kBackward ? 32768 : s == kRightward ? 16384 : -16384;
+            if (std::abs(static_cast<int16_t>(off - off90)) > 11000) { Check(false, "never more than a little off"); break; }
+        }
         Check(!GaitScore("trunk", false, false) && !GaitScore("BO_turnRIGHT90toWalk_idle", false, false) && !GaitScore("BO_runFWD_Burning", true, true), "and the wrong ones are not");
     }
     {   // a Little Sister only one game has

@@ -187,8 +187,11 @@ void LookForFriend()
         forPlayer = player;
     }
     bool seen = false;
-    for (float down : {25.0f, 75.0f}) {  // the head, then the chest
-        float to[3] = {head[0], head[1], head[2] - down};
+    float mid[3] = {};
+    const bool middle = GhostMiddle(mid);
+    for (int i = 0; i < 2 + middle; ++i) {  // the head, then the chest, or all of one lying down
+        float to[3] = {head[0], head[1], head[2] - (i ? 75.0f : 25.0f)};
+        if (i == 2) to[0] = mid[0], to[1] = mid[1], to[2] = mid[2] - 40;
         uint32_t clear = 0;
         if (!ScriptCall(player, trace, Code().Vector(to).Vector(eye.at), &clear)) clear = 1;  // cannot tell: show it
         seen = seen || clear;
@@ -392,7 +395,7 @@ void TravelFrame()
 // with /EHa, so that its lock is let go of as well.)
 struct SharedPart { const char* name; void (*frame)(float); int faults; ULONGLONG restUntil; };
 SharedPart g_parts[] = {
-    {"enemies", [](float s) { FoesFrame(s); }, 0, 0}, {"downed", [](float s) { DownedFrame(s, g_inSight); }, 0, 0}, {"story", [](float) { StoryFrame(); }, 0, 0},
+    {"enemies", [](float s) { FoesFrame(s); }, 0, 0}, {"the last fight", [](float) { BossFrame(); }, 0, 0}, {"downed", [](float s) { DownedFrame(s, g_inSight); }, 0, 0}, {"story", [](float) { StoryFrame(); }, 0, 0},
     {"things", [](float) { ThingsFrame(); }, 0, 0}, {"telekinesis", [](float s) { CarryFrame(s); }, 0, 0}, {"shots", [](float s) { FlightFrame(s); }, 0, 0},
     {"decoys and traps", [](float) { PropsFrame(); }, 0, 0}, {"finds", [](float) { FindsFrame(); }, 0, 0}, {"belongings", [](float) { BagFrame(); }, 0, 0},
     {"travel", [](float) { TravelFrame(); }, 0, 0}, {"way to the friend", [](float) { GoToFriend(); }, 0, 0}, {"room for the friend", [](float) { StepAside(); }, 0, 0},
@@ -1027,7 +1030,7 @@ static void BeforeSave()
     FoesBeforeSave();
     FlightBeforeSave();
     PropsBeforeSave();
-    DownedHints(false);
+    DownedBeforeSave();
 }
 
 bool CoopInit()
@@ -1215,12 +1218,20 @@ void CoopTick()
     bool inLevel = (g_session.Connected() || solo) && ReadPlayer(local);
     if (g_keyPressed && local.paused == kKeyScreen) local.paused = kKeyPressed;
     local.life = DownedLife();
+    if (inLevel) DownedPlace(local.location);  // the body is with the friend, for the enemies' sake
     // Hands put away while down still hold the weapon, for the friend to see.
     static uint8_t carried = kNoWeapon;
     static ULONGLONG carriedAt = 0;
     if (local.life) carriedAt = GetTickCount64();
     if (LifeDown(local.life) || (!local.weapon && GetTickCount64() - carriedAt < 1500)) local.weapon = carried;
     else carried = local.weapon;
+    // The scene with the needle takes the hands and the view away; the friend sees it done.
+    if (inLevel && !local.life && BossNeedle()) {
+        const float seat[2] = {16, 1};  // his machine never moves
+        local.weapon = kNeedle;
+        local.rotation[0] = 0;
+        local.rotation[1] = static_cast<int>(std::atan2(seat[1] - local.location[1], seat[0] - local.location[0]) * 10430.378f);
+    }
 #ifdef BSCOOP_VIEWTEST
     // For a host whose window is not in front; a file says when it is paused.
     static const bool byFile = GetEnvironmentVariableW(L"BSCOOP_SHOW", nullptr, 0) != 0;
@@ -1333,7 +1344,7 @@ void CoopTick()
         if (shared && (held || SceneOn())) {
             float far2 = 0;
             for (int i = 0; i < 3; ++i) far2 += (at->location[i] - local.location[i]) * (at->location[i] - local.location[i]);
-            ride = far2 < 3000.0f * 3000.0f;
+            ride = far2 < 3000.0f * 3000.0f && !BossOver();  // the ending is a film, to be seen by both at the same time
         }
         static bool rode = false, waited = false;
         if (ride != rode) rode = ride, Log("scene: %s", ride ? "together; one pausing holds both" : "over");
@@ -1341,7 +1352,8 @@ void CoopTick()
         if (waiting && !waited) OverlayNotice((g_session.FriendName() + " paused. This goes on when they are back.").c_str());
         waited = waiting;
         PauseShare(shared, shared && at->paused, ride);
-        FoesPrepare(shared, g_wire.IsHost(), shared ? at->location : nullptr);
+        FoesPrepare(shared, g_wire.IsHost(), shared ? at->location : nullptr, shared && at->life && at->life != kLifeHelping);
+        BossPrepare(shared);
         DownedPrepare(shared, shared ? at->location : nullptr, shared ? at->rotation : nullptr, shared ? at->life : 0,
                       shared && at->paused && local.paused);
         ThingsPrepare(shared, g_wire.IsHost());
@@ -1414,11 +1426,12 @@ void CoopTick()
     if (!inLevel && !g_session.Connected()) g_travelWith = false;
     if (inLevel) TravelPrepare(g_session.Connected() && (g_wire.IsHost() ? g_session.HasFriendState() : g_join.phase == JoinFlow::Joined && WorldIsHosts()), g_wire.IsHost());
     std::vector<uint8_t> note;
-    while (g_session.TakeNote(note)) LobbyHear(note, g_join.phase) || TravelHear(now, note, inLevel ? local.path : "") || FoesHear(now, note) || StoryHear(now, note) || ThingsHear(note) || CarryHear(note) || FlightHear(note) || PropsHear(note) || FindsHear(note);
+    while (g_session.TakeNote(note)) LobbyHear(note, g_join.phase) || TravelHear(now, note, inLevel ? local.path : "") || FoesHear(now, note) || BossHear(now, note) || StoryHear(now, note) || ThingsHear(note) || CarryHear(note) || FlightHear(note) || PropsHear(note) || FindsHear(note);
     if (g_session.Connected()) {
         static const NoteSender send = [](const std::vector<uint8_t>& m, bool reliable) { return g_session.SendNote(m, reliable); };
         TravelTalk();
         FoesTalk(now, send);
+        BossTalk(now, send);
         StoryTalk(send);
         ThingsTalk(send);
         CarryTalk(send);

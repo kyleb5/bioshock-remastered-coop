@@ -3,6 +3,7 @@
 #include "shared.h"
 #include "dumper.h"
 #include "friendtag.h"
+#include "ghost.h"
 #include "script.h"
 #include "world.h"
 
@@ -48,10 +49,11 @@ const char* const kWordText[kWords] = {
     "PlayingScriptedHandAnimation", "Hide", "Show", "FinishedPhotoDisplay",
     "GetGameDriver", "GetTrainingMessageManager", "ClearTrainingMessage", "None"};
 int g_word[kWords];
-enum { kHandsAt, kScriptedAt, kLevelAt, kGlowsAt, kClockAt, kHeightAt, kNoHintsAt, kPlaces };
+enum { kHandsAt, kScriptedAt, kLevelAt, kGlowsAt, kClockAt, kHeightAt, kNoHintsAt, kUnhurtAt, kStandsOnAt, kWhereAt, kPlaces };
 Field g_place[kPlaces] = {{"ShockPawn", "Hands", 0}, {"Hands", "CurrentlyExecutingScriptedHandAnimationSequence", 0},
                           {"Actor", "Level", 0}, {"LevelInfo", "GlowModifiers", 0}, {"LevelInfo", "TimeSeconds", 0},
-                          {"Actor", "CollisionHeight", 0}, {"ShockPlayerController", "SuppressTrainingMessages", 0}};
+                          {"Actor", "CollisionHeight", 0}, {"ShockPlayerController", "SuppressTrainingMessages", 0},
+                          {"Controller", "bGodMode", 0}, {"Actor", "Base", 0}, {"Actor", "Location", 0}};
 uint32_t g_scriptedBit = 0, g_noHintsBit = 0;
 uint32_t g_quiet = 0;          // the controller, while this file keeps the game's hints away
 
@@ -61,6 +63,14 @@ bool g_unseen = false;         // and once they are out of sight, not drawn at a
 bool g_hazy = false;           // the haze is one this file started
 float g_eye[3];
 bool g_eyeSet = false;
+
+// Every enemy in this game knows one player only: this one. So while they lie on the
+// floor or watch, their body, which nobody sees, goes along with the friend, and all that
+// is after them is after the friend instead. Where they fell is kept for everything else.
+bool g_away = false;           // under g_lock, as is the next one: the other threads ask
+float g_fellAt[3];
+uint32_t g_fellOn = 0, g_unhurtBit = 0, g_unhurt = 0;  // a lift, perhaps; the controller, while nothing can hurt it
+float g_fellOnAt[3];
 
 float& Number(uint32_t object, uint32_t at) { return *reinterpret_cast<float*>(static_cast<uintptr_t>(object + at)); }
 
@@ -216,6 +226,85 @@ void DownedHints(bool quiet)
 
 namespace {
 
+// The game's own switch. It would be kept in a save, so it too is lifted while one is written.
+void Unhurt(bool on)
+{
+    if (!on && !g_unhurt) return;
+    const uint32_t controller = PlayerController();
+    if (!controller || !g_place[kUnhurtAt].at || !g_unhurtBit) return;
+    if (g_unhurt != controller) g_unhurt = 0;  // another level
+    uint32_t& bits = *reinterpret_cast<uint32_t*>(static_cast<uintptr_t>(controller + g_place[kUnhurtAt].at));
+    if (!on) {
+        if (g_unhurt) bits &= ~g_unhurtBit;
+        g_unhurt = 0;
+    } else if (!(bits & g_unhurtBit)) {
+        bits |= g_unhurtBit, g_unhurt = controller;
+    }
+}
+
+void PutAt(uint32_t player, const float at[3]) { ScriptCall(player, g_calls[2], Code().Vector(at).Bool(true)); }
+
+void Return(uint32_t player)
+{
+    Unhurt(false);
+    CameraFrom(nullptr);
+    if (!g_away) return;
+    PutAt(player, g_fellAt);
+    std::lock_guard<std::mutex> hold(g_lock);
+    g_away = false;
+}
+
+// One frame on the floor or watching. `me` is where the body is; it becomes where they fell.
+// Knocked out in the air: how far it still is down to the floor. 0 with none in reach.
+float Above(uint32_t player, const float at[3])
+{
+    const char* names[] = {"FastTrace"};
+    int trace = 0;
+    FindNameNumbers(names, 1, &trace);
+    const auto open = [&](float down) {
+        const float to[3] = {at[0], at[1], at[2] - down};
+        uint32_t clear[64] = {};
+        return trace > 0 && ScriptCall(player, trace, Code().Vector(to).Vector(at), clear) && clear[0];
+    };
+    float a = kStandingHeight, b = 1600;
+    if (!open(a) || open(b)) return 0;
+    for (int i = 0; i < 12; ++i) (open((a + b) / 2) ? a : b) = (a + b) / 2;
+    const float down = a - kStandingHeight;
+    Log("down: in the air, %.0f above the floor", down);
+    return down;
+}
+
+void GoAlong(uint32_t player, PlayerState& me, const float* kin)
+{
+    if (!g_place[kWhereAt].at) return;
+    if (!g_away) {
+        std::lock_guard<std::mutex> hold(g_lock);
+        memcpy(g_fellAt, me.location, sizeof g_fellAt);
+        g_away = true;
+        g_fellOn = g_place[kStandsOnAt].at ? Read(player + g_place[kStandsOnAt].at) : 0;
+        // Being knocked out ends the fall, so by now the game may no longer call it one.
+        if (me.stance == kInAir || !g_fellOn) g_fellAt[2] -= Above(player, g_fellAt);
+        if (g_fellOn && !Peek(g_fellOnAt, g_fellOn + g_place[kWhereAt].at, sizeof g_fellOnAt)) g_fellOn = 0;
+    } else if (g_fellOn) {
+        float now[3], far2 = 0;
+        const bool there = Peek(now, g_fellOn + g_place[kWhereAt].at, sizeof now);
+        for (int i = 0; there && i < 3; ++i) far2 += (now[i] - g_fellOnAt[i]) * (now[i] - g_fellOnAt[i]);
+        if (!there || !(far2 < 200.0f * 200.0f)) g_fellOn = 0;
+        else {
+            std::lock_guard<std::mutex> hold(g_lock);
+            for (int i = 0; i < 3; ++i) g_fellAt[i] += now[i] - g_fellOnAt[i], g_fellOnAt[i] = now[i];
+        }
+    }
+    Unhurt(true);
+    if (kin) {
+        float far2 = 0;
+        for (int i = 0; i < 3; ++i) far2 += (kin[i] - me.location[i]) * (kin[i] - me.location[i]);
+        if (far2 > 25.0f * 25.0f) PutAt(player, kin);
+    }
+    CameraFrom(g_fellAt);
+    memcpy(me.location, g_fellAt, sizeof g_fellAt);
+}
+
 // Brings the player's own view, hands and haze in line with how they are.
 void Lie(uint32_t player, const PlayerState& me, float seconds)
 {
@@ -262,6 +351,15 @@ std::vector<uint32_t> FindKeys()
 
 }  // namespace
 
+// Where they lie, if their body is somewhere else.
+bool DownedPlace(float at[3])
+{
+    std::lock_guard<std::mutex> hold(g_lock);
+    if (g_away) memcpy(at, g_fellAt, sizeof g_fellAt);
+    return g_away;
+}
+void DownedBeforeSave() { DownedHints(false), Unhurt(false); }
+
 uint8_t DownedLife() { uint8_t life = g_life; return life ? life : g_mayHelp && g_useHeld ? kLifeHelping : 0; }
 bool DownedMayHelp() { return g_mayHelp; }
 int DownedHelpDone()
@@ -277,7 +375,7 @@ void DownedPrepare(bool present, const float at[3], const int turn[3], uint8_t l
     uint32_t player = PlayerObject();
     static uint32_t looked = 0;
     static int calls[4];
-    static uint32_t move = 0, jump = 0, use = 0, stop = 0, bit = 0, hints = 0;
+    static uint32_t move = 0, jump = 0, use = 0, stop = 0, bit = 0, hints = 0, unhurt = 0;
     static std::vector<uint32_t> keys;
     static int word[kWords];
     static Field place[kPlaces];
@@ -293,6 +391,9 @@ void DownedPrepare(bool present, const float at[3], const int turn[3], uint8_t l
         flag = FindObject("BoolProperty", "ShockGame.ShockPlayerController.SuppressTrainingMessages");
         if (!flag || !Peek(&hints, flag + 0x9C, 4)) hints = 0;
         if (!hints) Log("down: the switch for the game's hints was not found");
+        flag = FindObject("BoolProperty", "Engine.Controller.bGodMode");
+        if (!flag || !Peek(&unhurt, flag + 0x9C, 4)) unhurt = 0;
+        if (!unhurt) Log("down: the switch against harm was not found");
         FindNameNumbers(kWordText, kWords, word);
         memcpy(place, g_place, sizeof place);
         FindFields(place, kPlaces);
@@ -313,6 +414,7 @@ void DownedPrepare(bool present, const float at[3], const int turn[3], uint8_t l
     g_jumpBit = jump;
     g_scriptedBit = bit;
     g_noHintsBit = hints;
+    g_unhurtBit = unhurt;
     memcpy(g_word, word, sizeof g_word);
     if (place[0].at) memcpy(g_place, place, sizeof g_place);
     if (g_keys != keys) g_keys = keys;
@@ -343,6 +445,7 @@ void DownedGetUp()
     g_book.Rise(LifeBook::Alone);
     uint32_t player = PlayerObject();
     if (player != g_forPlayer) return;
+    Return(player);
     Call(player, g_calls[1]);
     Hands(player, false);  // the scene may want them
     DownedHints(false);
@@ -408,12 +511,17 @@ void DownedFrame(float seconds, bool inSight)
         g_view = FloorView();
         g_lowered = 0;
         g_unseen = g_hazy = false;
+        CameraFrom(nullptr);
+        std::lock_guard<std::mutex> hold(g_lock);
+        g_away = false;
     }
     g_guard = present && g_healthOn;
     bool may = here && present && !stopped && LifeDown(kinLife) && g_book.state == LifeBook::Up && !PauseWanted() && inSight;
     if (may) {
         Camera eye = {};
-        may = CameraNow(eye) && WithinReach(me.location, eye.rotation[1], eye.rotation[0], kin);
+        float lies[3];  // where they fell, or where the body is seen, moved out of a wall
+        may = CameraNow(eye) && (WithinReach(me.location, eye.rotation[1], eye.rotation[0], kin) ||
+                                 (GhostMiddle(lies) && WithinReach(me.location, eye.rotation[1], eye.rotation[0], lies)));
     }
     if (!may) g_useHeld = false;  // looked away: press again
     // Counted here too, so that the bar follows the key and not the connection.
@@ -439,7 +547,7 @@ void DownedFrame(float seconds, bool inSight)
             g_giveBack = 0;
             if (more > 0) ScriptCall(player, g_calls[3], Code().Float(more).Bool(false));
         }
-        if (g_shelter.Frame(present && !stopped && PauseWanted(), Number(player, kHealth), GetTickCount64())) Log("down: a screen is open, nothing hurts meanwhile");
+        if (g_shelter.Frame(present && !stopped && (PauseWanted() || BossNeedle()), Number(player, kHealth), GetTickCount64())) Log("down: a screen is open or the needle is in, nothing hurts meanwhile");
         // It does nothing with any other screen open.
         static PhotoLook photo;
         if (photo.Enough(present && !stopped && g_holding == kCamera && PauseWanted(), GetTickCount64()) && g_word[kPhotoSeen] > 0) Call(player, g_word[kPhotoSeen]);
@@ -454,6 +562,7 @@ void DownedFrame(float seconds, bool inSight)
     } else if (e != LifeBook::None) {
         static const char* const kHow[] = {"", "", "", "helped up", "back beside the friend", "both were down, both get up", "alone now, up"};
         Log("down: %s", kHow[e]);
+        Return(player);
         Heal(player);
         if (e == LifeBook::BesideFriend) {
             Code c;
@@ -464,6 +573,7 @@ void DownedFrame(float seconds, bool inSight)
         CameraBorrow(nullptr, nullptr);
     }
     g_life = g_book.Told();
+    if (g_book.state != LifeBook::Up && present) GoAlong(player, me, kinLife == 0 || kinLife == kLifeHelping ? kin : nullptr);
     Lie(player, me, seconds);
     if (g_book.state == LifeBook::Watching && present) {
         // The friend's place comes 20 times a second; glide between.

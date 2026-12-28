@@ -8,12 +8,23 @@
 using NoteSender = std::function<bool(const std::vector<uint8_t>& note, bool reliable)>;
 
 // Enemies. Prepare, Talk and Hear run on the mod's thread, Frame on the game's.
-void FoesPrepare(bool together, bool host, const float friendAt[3]);
+void FoesPrepare(bool together, bool host, const float friendAt[3], bool friendDown);
 void FoesFrame(float seconds);
 void FoesBeforeSave();
 void FoesBegins(uint32_t function, uint32_t self, uint32_t locals);  // game thread, as each script function starts
 void FoesTalk(uint64_t now, const NoteSender& send);
 bool FoesHear(uint64_t now, const std::vector<uint8_t>& note);  // false if it is not about them
+
+// Fontaine, in the last level; the threads as with the enemies. See boss.h.
+void BossPrepare(bool together);
+void BossFrame();
+bool BossOwn(uint32_t pawn);   // it is him, and right now each game has its own of him; game thread
+bool BossOver();                                           // the last fight is won, the ending plays
+bool BossNeedle();                                         // this player is draining him
+bool BossIs(uint32_t pawn);
+bool BossUse(uint32_t function, uint32_t self);  // game thread, as each script function starts; true: skip it
+void BossTalk(uint64_t now, const NoteSender& send);
+bool BossHear(uint64_t now, const std::vector<uint8_t>& note);
 
 // Doors, breakable things and loose things; the threads as with the enemies.
 void ThingsPrepare(bool together, bool host);
@@ -56,6 +67,8 @@ void DownedFrame(float seconds, bool inSight);  // inSight: nothing between the 
 bool DownedUse(uint32_t function);  // game thread, as each script function starts; true: skip it
 bool DownedMayHelp();               // the friend is down and within reach
 void DownedGetUp();                                        // game thread
+bool DownedPlace(float at[3]);   // true if this player lies somewhere else than their body is
+void DownedBeforeSave();         // game thread: nothing of being down gets into a save
 void DownedHints(bool quiet);     // game thread: the game shows none of its hints, or does again
 void DownedMove(uint32_t function, uint32_t controller);   // game thread, as each script function starts
 void DownedOff();                 // game thread: switched off after faults

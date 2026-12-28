@@ -2,6 +2,7 @@
 // The game program is mapped, not started: its byte-code readers are put into
 // its opcode table, and the calls that would touch the world are replaced by
 // stand-ins that record what they were given.
+#include "../src/lie.h"
 #include "../src/ghost.h"
 #include "../src/friendtag.h"
 #include "../src/motion.h"
@@ -268,6 +269,10 @@ template <class Check> void MotionTests(Check check, bool suit = false)
     check(sound("falling", fall, 13, 60, 1e9f) && fall.head < 30 && fall.prop == Motion::Nothing, "falling: ends on the floor, with nothing in the hand");
     Run lying = play(12, [](float, Seen& q) { q.life = 30; }, &life);
     check(sound("lying", lying, 1.5f, 60, 1e9f) && lying.jump > 0.05f, "lying: stirs, gently");
+    float ahead = 0, behind = 0, aside = 0;
+    for (int i = 0; i < s.count; ++i) ahead = (std::max)(ahead, lying.end[i].at.x), behind = (std::max)(behind, -lying.end[i].at.x), aside = (std::max)(aside, std::fabs(lying.end[i].at.y));
+    printf("      lying: %.0f ahead, %.0f behind, %.0f aside\n", ahead, behind, aside);
+    check(ahead <= kLiesAhead && behind <= kLiesBehind && aside <= kLiesAside, "the room kept for a lying body is enough for it");
     Run up = play(2, [](float, Seen& q) { q.weapon = kPistol; }, &life);
     check(sound("getting up", up, 13, 60, 1e9f) && up.head > 138 && up.prop == Motion::TheWeapon, "getting up: ends standing with the weapon");
     Run help = play(2, [](float, Seen& q) { q.weapon = kPistol; q.life = kLifeHelping; }, &life);
@@ -295,6 +300,9 @@ template <class Check> void MotionTests(Check check, bool suit = false)
     check(hurt.prop == Motion::TheWeapon, "then the weapon again, once");
     Run hypo = play(0.8f, [](float, Seen& q) { q.weapon = kPistol; q.action = kEveHypo; q.count = 2; }, &hurt);
     check(hypo.prop == Motion::EveHypo && Length(hypo.end[s.Find("rhand")].at - hypo.end[s.Find("lhand")].at) < 24, "an EVE hypo goes to the other arm");
+    Run needle = play(1.5f, [](float, Seen& q) { q.weapon = kNeedle; });
+    const V stab = needle.end[s.Find("rhand")].at;
+    check(sound("needle", needle, 13, 1, 1) && needle.prop == Motion::TheWeapon && stab.x > 25 && stab.z > 90 && stab.z < 140, "the needle is driven in ahead, at the height of the chest");
 }
 
 int wmain(int argc, wchar_t** argv)

@@ -1,5 +1,6 @@
 // Reads the level's enemies and carries out what the bookkeeping asks for.
 #include "shared.h"
+#include "downed.h"
 #include "dumper.h"
 #include "foes.h"
 #include "gait.h"
@@ -8,6 +9,7 @@
 #include "world.h"
 
 #include <algorithm>
+#include <atomic>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -25,7 +27,7 @@ Field g_f[kFieldCount] = {{"Actor", "Level", 0}, {"LevelInfo", "PawnList", 0}, {
                           {"ShockAI", "OurAIArchetype", 0}, {"LevelInfo", "SpawningManager", 0}, {"ShockPawn", "SecurityBeaconEndTime", 0}, {"ShockPawn", "SecurityBeaconTriggeredTime", 0},
                           {"SecurityBot", "AntiGravityForcePercentage", 0}, {"SecurityBot", "ThrustPercentage", 0}, };
 uint32_t g_hackBit[3];             // of the turret, the camera and the Big Daddy
-enum { kTakeSimpleDamage, kRemoveHealth, kAddHealth, kBecomeAggressive, kSetLocation, kSetRotation, kSetHacked, kHackSucceeded, kHack, kStartAlarm, kStopAlarm, kProtect, kSetBurning, kSetFrozen, kSetBerserk, kSetShocked, kIsDormant, kUse, kFastTrace, kCameraMind, kEffect, kHackedEffect, kRepopulate, kSpawnAI, kNone, kDestroy, kGetSpeed, kSetSpeed, kMayChoose, kHands, kMayAct, kActChoose, kBegin, kFinish, kInterrupt, kSpawn, kPushBody, kHasAnim, kPlayAnim, kAnimOn, kAnimRuns, kAnimRate, kAnimEase, kPhysical, kSkipExit, kSetVent, kSetEscort, kSetHers, kGetHers, kStun, kShowMark, kPowerDown, kMotors, kStartAll, kFromVent, kCalls };
+enum { kTakeSimpleDamage, kRemoveHealth, kAddHealth, kBecomeAggressive, kSetLocation, kSetRotation, kSetHacked, kHackSucceeded, kHack, kStartAlarm, kStopAlarm, kProtect, kSetBurning, kSetFrozen, kSetBerserk, kSetShocked, kIsDormant, kUse, kFastTrace, kCameraMind, kEffect, kHackedEffect, kRepopulate, kSpawnAI, kNone, kDestroy, kGetSpeed, kSetSpeed, kMayChoose, kHands, kMayAct, kActChoose, kBegin, kFinish, kInterrupt, kSpawn, kPushBody, kHasAnim, kPlayAnim, kAnimOn, kAnimRuns, kAnimRate, kAnimEase, kPhysical, kSkipExit, kSetVent, kSetEscort, kSetHers, kGetHers, kStun, kShowMark, kPowerDown, kMotors, kStartAll, kFromVent, kAnimName, kAnimTime, kAnimSetTime, kAnimFlags, kAnimLength, kHerBar, kSisterMind, kAwake, kCalls };
 const char* const kCallNames[kCalls] = {"TakeSimpleDamage", "RemoveHealth", "AddHealth", "BecomeAggressive", "SetLocation", "SetRotation",
                                         "SetHacked", "OnHackSucceeded", "Hack", "StartAlarm", "StopAlarm",
                                         "BeginProtectingPlayer", "SetBurning", "SetFrozen", "SetBerserk", "SetShocked", "IsDormant", "Use", "FastTrace",
@@ -33,7 +35,8 @@ const char* const kCallNames[kCalls] = {"TakeSimpleDamage", "RemoveHealth", "Add
                                         "CanSaveOrPacify", "GetHands", "CanExecuteAction", "ExorciseGatherer", "BeginExorcisingGatherer", "OnCompletedExorcisingGatherer", "InterruptGathererInteraction", "Spawn", "HavokSetLinearVelocityAll",
                                         "IsAnimationValid", "PlayAnimationOnChannelFlatEaseIn", "GetAnimationOnChannel", "IsAnimationHandleValid", "SetAnimationPlaybackRate", "FlatEaseOutAnimation",
                                         "BecomePhysical", "SetSkipExitFlag", "SetCurrentVent", "SetEscort", "SetCurrentGatherer", "GetCurrentGatherer", "BecomeStunned", "RetriggerSecurityBeaconEffect",
-                                        "OnSecuritySystemInactive", "MotorsAreEnabled", "StartEverything", "SpawnGatherer"};
+                                        "OnSecuritySystemInactive", "MotorsAreEnabled", "StartEverything", "SpawnGatherer",
+                                        "GetAnimationName", "GetAnimationCurrentTime", "SetAnimationCurrentTime", "GetAnimationFlags", "GetAnimationLength", "UpdateEscortedGathererHealth", "GetGathererCommanderAction", "SetNormalAILODOverrideTime"};
 int g_call[kCalls];
 
 std::mutex g_lock;                 // everything below
@@ -44,7 +47,7 @@ bool g_ready = false, g_together = false, g_host = false;
 float g_kin[3];
 uint64_t g_togetherAt = 0;
 
-struct Who { uint64_t id; bool fixed, ai, scripted, throws, bombs, sister, climbs; int machine;  uint32_t name; int suffix; };
+struct Who { uint64_t id; bool copies, big, fixed, ai, scripted, throws, bombs, sister, climbs, route; int machine;  uint32_t name; int suffix; };
 std::map<uint32_t, Who> g_who;     // by object; game thread
 
 enum { kGame, kManager, kAlarmOn, kAlarmTarget, kAlarmLeft, kAlarmBots, kAlarmCount, kAlarmFields };
@@ -87,7 +90,10 @@ const Who& Look(uint32_t pawn)
     w.fixed = strstr(kind, "Turret") || strstr(kind, "Camera");
     w.climbs = IsKind(pawn, "CeilingCrawler");
     w.scripted = strstr(kind, "ScriptedAI") != nullptr;
+    w.big = IsKind(pawn, "Atlas") || IsKind(pawn, "Protector");
+    w.copies = w.big || (IsKind(pawn, "Aggressor") && !IsKind(pawn, "CeilingCrawler"));
     w.throws = strstr(kind, "Grenadier") != nullptr;
+    w.route = strstr(kind, "PlayerEscorted") != nullptr;
     w.bombs = w.throws || IsKind(pawn, "Rosie");  // hers lie about until somebody comes near
     w.machine = strstr(kind, "Turret") ? 1 : strstr(kind, "SecurityCamera") ? 2 : strstr(kind, "SecurityBot") ? 3 : IsKind(pawn, "Protector") ? 4 : 0;
     // A Little Sister walks about in each game by herself; only what becomes of her
@@ -210,6 +216,10 @@ void Order(uint32_t pawn, const Foe& f, const FoeOrder& o)
         Code c;
         c.Byte(18).Float(100000.0f).Float(1.0f).Object(0);  // 18 is plain damage; most of the others are burns and shocks
         ScriptCall(pawn, g_call[kTakeSimpleDamage], c);
+        // The sister who is walked along takes no harm from anyone but the splicers and the
+        // like, so a blow from nobody does nothing. One in her own name counts.
+        if (GetF(pawn + g_f[kHealthAt].at) > 0 && IsKind(pawn, "PlayerEscortedGatherer"))
+            ScriptCall(pawn, g_call[kTakeSimpleDamage], Code().Byte(18).Float(100000.0f).Float(1.0f).Object(pawn));
         char path[128];
         PathText(pawn, path, sizeof path);
         Log("foes: %s_%d killed by your friend, health now %.0f", path, NameSuffix(pawn), GetF(pawn + g_f[kHealthAt].at));
@@ -234,6 +244,7 @@ void Order(uint32_t pawn, const Foe& f, const FoeOrder& o)
         float by = f.health - o.health;
         c.Float(by > 0 ? by : -by);
         ScriptCall(pawn, g_call[by > 0 ? kRemoveHealth : kAddHealth], c);
+        if (g_call[kHerBar] > 0 && IsKind(pawn, "PlayerEscortedGatherer")) ScriptCall(pawn, g_call[kHerBar], Code());  // her bar at the edge of the screen
     }
     if (o.marked > 0 && g_f[kMarked].at && g_f[kMarkedAt].at && g_f[kTime].at) {  // Security Bullseye
         const float time = GetF(Get(pawn + g_f[kLevel].at) + g_f[kTime].at);
@@ -264,12 +275,20 @@ void Order(uint32_t pawn, const Foe& f, const FoeOrder& o)
 
 // Legs for those who are moved while their own game has them stand. The walks are
 // found among the names the game knows, some each frame, and each kind is asked which it has.
-struct Gait { int name[2][2] = {{-1, -1}, {-1, -1}}; };
-struct Stride { int handle, kind; bool fast; int own, suffix; };
+struct Gait { int name[kHeadings][2][2]; };
+struct Stride { int handle, kind; bool fast; Heading side; int own, suffix; };
 std::vector<int> g_walks;
 uint32_t g_walksFor = 0;
 int g_walksNext = 0;
 bool g_walksDone = false;
+std::map<uint32_t, int> g_acts;     // every name the game knows, by what the two games call it
+bool Deleted(uint32_t o);
+std::map<uint32_t, ActPlay> g_plays;
+// One that only follows would walk where it wants to by itself and be drawn back, its legs
+// going and it getting nowhere. So its own walking takes it nowhere, and it is walked along.
+struct Slow { int own, suffix; float speed; };
+std::map<uint32_t, Slow> g_slow;
+Field g_speedAt = {"Pawn", "GroundSpeed", 0};
 std::map<int, Gait> g_gaits;        // by kind
 std::map<uint32_t, Stride> g_strides;
 
@@ -301,21 +320,91 @@ void Engine(uint32_t pawn, const Foe& f, uint64_t now)
     Log("foes: bot %d was on but not flying (engine %s, lift %.2f, thrust %.2f), started", NameSuffix(pawn), runs ? "on" : "off", lift, thrust);
 }
 
+uint32_t ActWord(const char* text)
+{
+    uint32_t h = 2166136261u;
+    for (; *text; ++text) h = (h ^ static_cast<uint8_t>(tolower(static_cast<uint8_t>(*text)))) * 16777619u;
+    return h ? h : 1;
+}
+
+float AskFloat(uint32_t pawn, int call, const Code& c)
+{
+    float out[64] = {};
+    return g_call[call] > 0 && ScriptCall(pawn, g_call[call], c, out) && out[0] == out[0] ? out[0] : 0;
+}
+
+// The move it makes now; walking about by itself is none.
+void ReadAct(uint32_t pawn, Foe& f)
+{
+    const int on = AskInt(pawn, kAnimOn, Code().Int(0));
+    if (!on || !(AskInt(pawn, kAnimRuns, Code().Int(on)) & 1)) return;
+    const auto stride = g_strides.find(pawn);
+    if (stride != g_strides.end() && stride->second.handle == on) return;
+    char text[128];
+    if (!NameText(AskInt(pawn, kAnimName, Code().Int(on)), text, sizeof text) || !_stricmp(text, "None")) return;
+    f.act = ActWord(text), f.actAt = AskFloat(pawn, kAnimTime, Code().Int(on)), f.actLoops = (AskInt(pawn, kAnimFlags, Code().Int(on)) & 8) != 0;
+}
+
+void Act(uint32_t pawn, const Foe& f, const FoeOrder& o)
+{
+    const auto it = g_plays.find(pawn);
+    const bool ended = !o.acts || f.health <= 0;
+    if (ended && it == g_plays.end()) return;
+    ActPlay& play = g_plays[pawn];
+    const ActPlay::Do go = ended ? (play.act && play.act == f.act && f.actLoops ? ActPlay::kEnd : ActPlay::kLeave)
+                                 : play.Step(o.act, o.actAt, o.actLoops, f.act, GetTickCount64(), f.big);
+    if (go == ActPlay::kEnd) AskInt(pawn, kAnimEase, Code().Int(AskInt(pawn, kAnimOn, Code().Int(0))).Float(0.2f));
+    if (ended) { g_plays.erase(pawn); return; }
+    if (go != ActPlay::kPlay) return;
+    const auto name = g_acts.find(o.act);
+    if (name == g_acts.end() || !(AskInt(pawn, kHasAnim, Code().Name(name->second)) & 1)) return;
+    const float lasts = AskFloat(pawn, kAnimLength, Code().Name(name->second));
+    if (!o.actLoops && lasts > 0 && o.actAt > lasts - 0.1f) return;
+    const int handle = AskInt(pawn, kPlayAnim, Code().Int(0).Name(name->second).Float(0.12f).Int(o.actLoops ? 8 : 2));
+    if (handle && o.actAt > 0.1f) AskInt(pawn, kAnimSetTime, Code().Int(handle).Float(o.actLoops && lasts > 0 ? std::fmod(o.actAt, lasts) : o.actAt));
+}
+
+void Stay(uint32_t pawn, bool on)
+{
+    auto it = g_slow.find(pawn);
+    if (it != g_slow.end() && (it->second.own != NameNumber(pawn) || it->second.suffix != NameSuffix(pawn))) g_slow.erase(it), it = g_slow.end();
+    if (!g_speedAt.at || (!on && it == g_slow.end())) return;
+    float& speed = *reinterpret_cast<float*>(static_cast<uintptr_t>(pawn + g_speedAt.at));
+    if (on) {
+        if (speed > 1) g_slow[pawn] = {NameNumber(pawn), NameSuffix(pawn), speed}, speed = 1;
+    } else {
+        if (speed <= 1) speed = it->second.speed;
+        g_slow.erase(it);
+    }
+}
+
+// Before a save, and when the games part: it is the game's own to keep.
+void AllWalk()
+{
+    for (const auto& s : std::map<uint32_t, Slow>(g_slow))
+        if (!Deleted(s.first) && NameNumber(s.first) == s.second.own && NameSuffix(s.first) == s.second.suffix) Stay(s.first, false);
+    g_slow.clear();
+}
+
 void FindWalks(uint32_t player)
 {
-    if (g_walksFor != player) g_walksFor = player, g_walks.clear(), g_gaits.clear(), g_strides.clear(), g_walksNext = 0, g_walksDone = false;
+    if (g_walksFor != player) g_walksFor = player, g_walks.clear(), g_gaits.clear(), g_strides.clear(), g_acts.clear(), g_plays.clear(), g_slow.clear(), g_walksNext = 0, g_walksDone = false;
     const int count = NameCount();  // it grows as more is loaded
     const size_t had = g_walks.size();
     char text[128];
     for (int i = 0; i < 1500 && g_walksNext < count; ++i, ++g_walksNext)
-        if (g_walks.size() < 1000 && NameText(g_walksNext, text, sizeof text) && GaitScore(text, false, false)) g_walks.push_back(g_walksNext);
+        if (NameText(g_walksNext, text, sizeof text)) {
+            if (strchr(text, '_')) g_acts.emplace(ActWord(text), g_walksNext);
+            if (g_walks.size() < 1000 && (GaitScore(text, false, false) || GaitScore(text, false, false, kBackward) || GaitScore(text, false, false, kLeftward) || GaitScore(text, false, false, kRightward)))
+                g_walks.push_back(g_walksNext);
+        }
     if (g_walksDone && g_walks.size() != had) g_gaits.clear();
     if (g_walksDone || !count || g_walksNext < count) return;
     g_walksDone = true;
     Log("foes: %u names of walks", static_cast<unsigned>(g_walks.size()));
 }
 
-void Legs(uint32_t pawn, const Foe& f, float speed)
+void Legs(uint32_t pawn, const Foe& f, float speed, Heading side)
 {
     auto it = g_strides.find(pawn);
     if (it != g_strides.end() && (it->second.own != NameNumber(pawn) || it->second.suffix != NameSuffix(pawn))) it = g_strides.erase(it), it = g_strides.end();
@@ -330,19 +419,22 @@ void Legs(uint32_t pawn, const Foe& f, float speed)
     auto known = g_gaits.find(kind);
     if (known == g_gaits.end()) {
         Gait g;
-        int best[2][2] = {};
-        char text[128];
+        int best[kHeadings][2][2] = {};
+        char text[128], of[96] = "";
+        memset(g.name, -1, sizeof g.name);
+        NameText(kind, of, sizeof of);
         for (int name : g_walks) {
             if (!(AskInt(pawn, kHasAnim, Code().Name(name)) & 1) || !NameText(name, text, sizeof text)) continue;
-            for (int a = 0; a < 2; ++a) for (int r = 0; r < 2; ++r) {
-                const int score = GaitScore(text, a != 0, r != 0);
-                if (score > best[a][r]) best[a][r] = score, g.name[a][r] = name;
+            for (int s = 0; s < kHeadings; ++s) for (int a = 0; a < 2; ++a) for (int r = 0; r < 2; ++r) {
+                const int score = GaitScore(text, a != 0, r != 0, static_cast<Heading>(s), GaitOf(of));
+                if (score > best[s][a][r]) best[s][a][r] = score, g.name[s][a][r] = name;
             }
         }
         known = g_gaits.emplace(kind, g).first;
-        char of[96] = "", walk[96] = "none", run[96] = "none";
-        NameText(kind, of, sizeof of), NameText(g.name[0][0], walk, sizeof walk), NameText(g.name[1][1], run, sizeof run);
-        Log("foes: %s walks with %s, runs with %s", of, walk, run);
+        char walk[96] = "none", run[96] = "none", back[96] = "none", left[96] = "none";
+        NameText(g.name[0][0][0], walk, sizeof walk), NameText(g.name[0][1][1], run, sizeof run);
+        NameText(g.name[kBackward][1][0], back, sizeof back), NameText(g.name[kLeftward][1][0], left, sizeof left);
+        Log("foes: %s walks with %s, runs with %s, back with %s, left with %s", of, walk, run, back, left);
     }
     bool fast = speed > kRunsFrom;
     if (it != g_strides.end()) {
@@ -352,7 +444,7 @@ void Legs(uint32_t pawn, const Foe& f, float speed)
             return;
         }
         if (it->second.fast) fast = speed > kRunsFrom * 0.8f;
-        if (it->second.fast == fast) {
+        if (it->second.fast == fast && it->second.side == side) {
             AskInt(pawn, kAnimRate, Code().Int(it->second.handle).Float(GaitRate(speed)));
             return;
         }
@@ -360,7 +452,8 @@ void Legs(uint32_t pawn, const Foe& f, float speed)
         const int busy = AskInt(pawn, kAnimOn, Code().Int(0));
         if (busy && (AskInt(pawn, kAnimRuns, Code().Int(busy)) & 1)) return;
     }
-    const int name = known->second.name[f.angry][fast];
+    int name = known->second.name[side][f.angry][fast];
+    if (name < 0) name = known->second.name[kForward][f.angry][fast];
     if (name < 0) return;
     const int handle = AskInt(pawn, kPlayAnim, Code().Int(0).Name(name).Float(0.2f).Int(8));  // 8: over and over
     if (!handle) { g_book->WalkEnded(f.id); return; }
@@ -368,7 +461,7 @@ void Legs(uint32_t pawn, const Foe& f, float speed)
         static uint64_t said = 0;
         if (GetTickCount64() - said > 1000) said = GetTickCount64(), Log("foes: number %d is walked along, %.0f a second", NameSuffix(pawn), speed);
     }
-    g_strides[pawn] = {handle, kind, fast, NameNumber(pawn), NameSuffix(pawn)};
+    g_strides[pawn] = {handle, kind, fast, side, NameNumber(pawn), NameSuffix(pawn)};
 }
 
 Code& Named(Code& c, int name, int suffix) { return c.Op(kName).Raw(&name, 4).Raw(&suffix, 4); }
@@ -727,8 +820,8 @@ SisterBook g_sisters;
 uint32_t g_choiceBegins = 0;        // the function that starts either scene
 uint32_t g_settled = 0;             // the bit that says somebody has chosen
 bool g_choiceMine = true;           // not while carrying out the friend's
-enum { kTarget, kSettledAt, kChoiceFields };
-Field g_c[kChoiceFields] = {{"ShockPlayer", "CurrentExorcismTarget", 0}, {"Gatherer", "HasBeenSavedOrPacified", 0}};
+enum { kTarget, kSettledAt, kScaredBy, kChoiceFields };
+Field g_c[kChoiceFields] = {{"ShockPlayer", "CurrentExorcismTarget", 0}, {"Gatherer", "HasBeenSavedOrPacified", 0}, {"Gatherer", "PanicInducer", 0}};
 
 void Sisters(uint32_t player, const PlayerState& me, const std::vector<uint32_t>& pawns, uint64_t now)
 {
@@ -793,22 +886,63 @@ void Sisters(uint32_t player, const PlayerState& me, const std::vector<uint32_t>
 // opens shut, and the scripts would run on without her.
 enum { vUsed, vHit, vSpawn, vWatched };
 const char* const kVentWatch[vWatched] = {"ShockAI.GathererVent.OnUsed", "ShockAI.GathererVent.TakeDamage", "ShockAI.GathererVent.SpawnGatherer"};
-uint32_t g_ventWatch[vWatched] = {}, g_mayCall = 0, g_noWait = 0;
-enum { vInside, vMay, vEscorted, vNoWait, vFields };
-Field g_vent[vFields] = {{"GathererVent", "CurrentAI", 0}, {"GathererVent", "bPlayerCanSpawn", 0}, {"ShockPlayer", "EscortedGatherer", 0}, {"PlayerEscortedGatherer", "bDontWaitForPlayer", 0}};
+uint32_t g_ventWatch[vWatched] = {}, g_mayCall = 0;
+enum { vInside, vMay, vEscorted, vWaitsAt, vFields };
+Field g_vent[vFields] = {{"GathererVent", "CurrentAI", 0}, {"GathererVent", "bPlayerCanSpawn", 0}, {"ShockPlayer", "EscortedGatherer", 0}, {"GathererCommanderAction", "DistanceForPEGToWait", 0}};
 uint32_t g_ventBy = 0;
 uint64_t g_ventAt = 0;
 bool g_ventOurs = false;
 std::vector<uint32_t> g_ventNow;              // called from by this player; game thread
-std::vector<std::string> g_ventTell, g_ventDo;
-std::set<uint32_t> g_hurries;                 // sisters told not to wait for this player
+std::vector<std::string> g_ventTell;
+std::vector<std::pair<std::string, uint64_t>> g_ventDo;  // and since when it waits
+// She stands and waves when her own game's player is further off than this. For her the
+// friend counts just as much: with either of the two by her side she walks on in both games,
+// and with neither she waits in both.
+const float kNeverWaits = 1000000.0f;
+// Crawling through a door or out of a vent. Told to wait in the middle of it, or moved, she
+// would never finish it and stand there for good.
+const uint32_t kCrawls = 3;
+struct Waits { float own; uint64_t at; };
+std::map<uint32_t, Waits> g_waits;            // sisters who walk on for the friend, and the distance the game set
 
+float* WaitsAt(uint32_t sister)
+{
+    uint32_t mind[64] = {};
+    if (!g_vent[vWaitsAt].at || g_call[kSisterMind] <= 0 || !ScriptCall(sister, g_call[kSisterMind], Code(), mind)) return nullptr;
+    if (!mind[0] || !IsKind(mind[0], "GathererCommanderAction")) return nullptr;
+    return reinterpret_cast<float*>(static_cast<uintptr_t>(mind[0] + g_vent[vWaitsAt].at));
+}
 // She waits for her own player again: when the friend is gone, and in every save.
 void WaitAgain()
 {
-    for (uint32_t p : g_hurries)
-        if (g_noWait && !Deleted(p) && IsKind(p, "PlayerEscortedGatherer")) *reinterpret_cast<uint32_t*>(static_cast<uintptr_t>(p + g_vent[vNoWait].at)) &= ~g_noWait;
-    g_hurries.clear();
+    for (const auto& w : g_waits) {
+        if (!w.second.own || Deleted(w.first) || !IsKind(w.first, "PlayerEscortedGatherer")) continue;
+        float* at = WaitsAt(w.first);
+        if (at && *at == kNeverWaits) *at = w.second.own;
+    }
+    g_waits.clear();
+}
+void WaitForEither(uint32_t sister, uint64_t now)
+{
+    Waits& w = g_waits[sister];
+    const bool crawls = (Get(sister + g_f[kPhysicsAt].at) & 255) == kCrawls;
+    if (now - w.at < (crawls ? 50u : 300u)) return;
+    w.at = now;
+    // The game lets whoever is far from its own player sleep. With the friend she goes on,
+    // and has to here too, or this game's script is behind when this player gets there.
+    // Told in seconds, so that it ends by itself.
+    if (g_call[kAwake] > 0) ScriptCall(sister, g_call[kAwake], Code().Float(5.0f));
+    float* at = WaitsAt(sister);
+    if (!at) return;
+    float x[3] = {}, far2 = 0;
+    if (*at != kNeverWaits) w.own = *at;      // also when the level has changed it
+    if (!(w.own > 0) || !Peek(x, sister + g_f[kLocationAt].at, sizeof x)) return;
+    for (int i = 0; i < 3; ++i) far2 += (x[i] - g_kin[i]) * (x[i] - g_kin[i]);
+    const float most = w.own * (*at == kNeverWaits ? 1.0f : 0.8f);
+    const float to = crawls || far2 < most * most ? kNeverWaits : w.own;
+    if (*at == to) return;
+    *at = to;
+    Log("sister: %s", crawls ? "crawls, nobody makes her wait" : to == kNeverWaits ? "walks on, your friend is with her" : "waits for you, your friend is not near her");
 }
 // The friend is gone: nobody is walked along any more.
 void StopWalks()
@@ -818,7 +952,7 @@ void StopWalks()
             (AskInt(s.first, kAnimRuns, Code().Int(s.second.handle)) & 1)) AskInt(s.first, kAnimEase, Code().Int(s.second.handle).Float(0.25f));
     g_strides.clear();
 }
-bool Lives(uint32_t pawn) { return pawn && ClassOf(pawn) && GetF(pawn + g_f[kHealthAt].at) > 0; }
+bool Lives(uint32_t pawn) { return pawn && ClassOf(pawn) && !Deleted(pawn) && IsKind(pawn, "Pawn") && GetF(pawn + g_f[kHealthAt].at) > 0; }
 void Vents(uint32_t player, const std::vector<uint32_t>& pawns)
 {
     for (uint32_t v : g_ventNow) {
@@ -828,21 +962,41 @@ void Vents(uint32_t player, const std::vector<uint32_t>& pawns)
         Log("sister: called from a vent by you");
     }
     g_ventNow.clear();
-    uint32_t hers = 0;
+    const uint64_t now = GetTickCount64();
+    std::vector<uint32_t> all;
     for (uint32_t p : pawns) if (p && IsKind(p, "PlayerEscortedGatherer") && Lives(p)) {
-        hers = p;
-        // She waits for her player. With the friend further on, theirs is the one she waits for.
-        if (!g_vent[vNoWait].at || !g_noWait) continue;
-        uint32_t& wait = *reinterpret_cast<uint32_t*>(static_cast<uintptr_t>(p + g_vent[vNoWait].at));
-        const bool theirs = g_book->PlacedByFriend(Look(p).id);
-        if (theirs && !(wait & g_noWait)) wait |= g_noWait, g_hurries.insert(p);
-        else if (!theirs && g_hurries.erase(p)) wait &= ~g_noWait;
+        char label[96] = "";  // the one who brings presents is of the same kind
+        if (!NameText(static_cast<int>(Get(p + g_f[kLabelAt].at)), label, sizeof label) || _stricmp(label, "PlayerEscortedGatherer")) continue;
+        all.push_back(p);
+        WaitForEither(p, now);
     }
-    for (const std::string& what : g_ventDo) {
+    // Never two: one more than the host has does not stay.
+    for (size_t i = 0; !g_host && all.size() > 1 && i < all.size(); ++i) {
+        const uint32_t p = all[i];
+        const uint64_t id = Look(p).id;
+        const auto f = std::find_if(g_foes.begin(), g_foes.end(), [&](const Foe& x) { return x.id == id; });
+        if (f == g_foes.end() || !g_book->OnlyHere(*f, now, 4000)) continue;
+        all.erase(all.begin() + i);
+        uint32_t& mine = *reinterpret_cast<uint32_t*>(static_cast<uintptr_t>(player + g_vent[vEscorted].at));
+        if (g_vent[vEscorted].at && mine == p) mine = all[0];
+        g_waits.erase(p);
+        Log("sister: number %d is not in the host's game, taken away", NameSuffix(p));
+        ScriptCall(p, g_call[kDestroy], Code());
+        break;
+    }
+    uint32_t hers = all.empty() ? 0 : all[0];
+    std::vector<std::pair<std::string, uint64_t>> later;
+    for (const auto& call : g_ventDo) {
+        const std::string& what = call.first;
         const size_t a = what.find(' '), b = a == std::string::npos ? a : what.find(' ', a + 1);
         const uint32_t vent = b == std::string::npos ? 0 : FindNumbered(what.substr(0, a).c_str(), what.substr(b + 1).c_str(), atoi(what.c_str() + a + 1));
         if (!vent || !IsKind(vent, "GathererVent") || !g_vent[vInside].at || !g_vent[vEscorted].at || g_call[kFromVent] <= 0) { Log("sister: the vent your friend called one from is not here"); continue; }
-        if (hers || Lives(Get(player + g_vent[vEscorted].at)) || Lives(Get(vent + g_vent[vInside].at))) { Log("sister: one is out here already"); continue; }
+        if (hers || Lives(Get(player + g_vent[vEscorted].at)) || Lives(Get(vent + g_vent[vInside].at))) {
+            // The one before her may only just be dying here.
+            if (now - call.second < 4000) later.push_back(call);
+            else Log("sister: one is out here already");
+            continue;
+        }
         uint32_t made[64] = {};
         {
             Meanwhile<bool> ours(g_ventOurs, true);
@@ -851,8 +1005,9 @@ void Vents(uint32_t player, const std::vector<uint32_t>& pawns)
         if (made[0]) *reinterpret_cast<uint32_t*>(static_cast<uintptr_t>(player + g_vent[vEscorted].at)) = made[0];
         if (made[0] && g_vent[vMay].at && g_mayCall) *reinterpret_cast<uint32_t*>(static_cast<uintptr_t>(vent + g_vent[vMay].at)) &= ~g_mayCall;
         Log("sister: called from a vent by your friend, %s", made[0] ? "here too" : "but she did not come here");
+        hers = made[0];
     }
-    g_ventDo.clear();
+    g_ventDo.swap(later);
 }
 
 void FoesBegins(uint32_t function, uint32_t self, uint32_t locals)
@@ -884,8 +1039,11 @@ void FoesBegins(uint32_t function, uint32_t self, uint32_t locals)
     g_bombs.push_back({self, ClassOf(self), NameNumber(self), NameSuffix(self), 0, GetTickCount64(), false, {}, {}});
 }
 
-void FoesPrepare(bool together, bool host, const float kin[3])
+std::atomic<bool> g_kinDown{false};
+
+void FoesPrepare(bool together, bool host, const float kin[3], bool friendDown)
 {
+    g_kinDown = friendDown;
     uint32_t player = PlayerObject();
     if (player && !g_deletedBit) {
         FindFields(&g_deletedAt, 1);
@@ -898,6 +1056,7 @@ void FoesPrepare(bool together, bool host, const float kin[3])
         FindFields(g_b, kBombFields);
         if (g_b[kDamager].at) g_bombBegins = FindObject("Function", "ShockGame.ShockProjectile.PostBeginPlay");
         FindFields(g_c, kChoiceFields);
+        FindFields(&g_speedAt, 1);
         const uint32_t settled = FindObject("BoolProperty", "ShockAI.Gatherer.HasBeenSavedOrPacified");
         if (g_c[kTarget].at && g_c[kSettledAt].at && settled && Peek(&g_settled, settled + 0x9C, 4) && g_settled)
             g_choiceBegins = FindObject("Function", "ShockGame.ShockPlayer.BeginExorcisingGatherer");
@@ -915,7 +1074,7 @@ void FoesPrepare(bool together, bool host, const float kin[3])
         named = player, FindNameNumbers(kCallNames, kCalls, g_call);
         FindFields(g_vent, vFields);
         for (int i = 0; i < vWatched; ++i) g_ventWatch[i] = FindObject("Function", kVentWatch[i]);
-        for (auto& bit : {std::make_pair("ShockAI.GathererVent.bPlayerCanSpawn", &g_mayCall), std::make_pair("ShockAI.PlayerEscortedGatherer.bDontWaitForPlayer", &g_noWait)}) {
+        for (auto& bit : {std::make_pair("ShockAI.GathererVent.bPlayerCanSpawn", &g_mayCall)}) {
             const uint32_t flag = FindObject("BoolProperty", bit.first);
             if (!flag || !Peek(bit.second, flag + 0x9C, 4)) *bit.second = 0;
         }
@@ -957,14 +1116,15 @@ void FoesFrame(float seconds)
         g_byOthers.clear();
         BombsGo();
         g_choseNow.clear(), g_ventNow.clear();
-        if (player && player == g_forPlayer && g_ready) WaitAgain(), StopWalks();
-        g_hurries.clear(), g_strides.clear();
+        if (player && player == g_forPlayer && g_ready) WaitAgain(), StopWalks(), AllWalk();
+        g_waits.clear(), g_strides.clear();
         return;
     }
     PlayerState me = {};
     if (!PlayerNow(me)) return;
     uint32_t level = Get(player + g_f[kLevel].at), list[2] = {};
     if (!level || !Peek(list, level + g_f[kPawnList].at, sizeof list) || list[1] > 2000) return;
+    if (g_book) g_book->Down(DownedLife() && DownedLife() != kLifeHelping, g_kinDown);
     Alarm(player, level);
     std::vector<uint32_t> pawns(list[1]);
     if (pawns.empty() || !Peek(pawns.data(), list[0], list[1] * 4)) return;
@@ -1048,6 +1208,12 @@ void FoesFrame(float seconds)
             f.ready = open && !gone && (AskInt(p, kMayChoose, Code()) & 1);
             f.stance = physics == 3 || !open || Get(player + g_c[kTarget].at) == p ? 2 : 0;
         }
+        f.route = w.route;
+        if (f.route && f.health > 0 && physics == kCrawls) f.stance = 2;
+        f.cowers = f.route && g_c[kScaredBy].at && Get(p + g_c[kScaredBy].at);
+        f.own = BossOwn(p), f.boss = BossIs(p);
+        f.copies = w.copies, f.big = w.big;
+        if ((f.copies || f.cowers) && f.angry && f.health > 0) ReadAct(p, f);
         const auto by = g_byOthers.find(p);
         if (by != g_byOthers.end()) f.byOthers = by->second, g_byOthers.erase(by);
         FoeOrder o = g_book->Step(f, me.location, g_kin, now, seconds);
@@ -1064,7 +1230,46 @@ void FoesFrame(float seconds)
         if (w.machine == 3 && g_f[kBotsMost].at) friends += g_book->FriendsBot(f) || (o.hack && !f.hacked) || (o.turn && f.off);
         if ((o.hack || o.turn) && w.machine == 3) BotRoom(player, friends);
         Order(p, f, o);
-        if (!w.machine || w.machine == 4) Legs(p, f, o.kill ? 0 : o.walk);
+        if (f.copies || f.route) Act(p, f, o), Stay(p, o.stay && !o.kill && f.health > 0);
+        if (!w.machine || w.machine == 4) Legs(p, f, o.kill ? 0 : o.walk, o.side);
+#ifdef BSCOOP_VIEWTEST
+        {   // where everybody is, for the two logs to be held against each other
+            static uint64_t next = 0, beat = 0;
+            if (now >= next && beat != now) next = now + 250, beat = now;
+            if (beat == now) {
+                char kind[64] = "";
+                NameText(NameNumber(ClassOf(p)), kind, sizeof kind);
+                char does[64] = "";
+                for (int ch = 0; ch < 7; ++ch) {  // 7 is the lips
+                    const int h = AskInt(p, kAnimOn, Code().Int(ch));
+                    if (h && (AskInt(p, kAnimRuns, Code().Int(h)) & 1) && NameText(AskInt(p, kAnimName, Code().Int(h)), does, sizeof does) && ch == 2) break;
+                }
+                Log("pos: %016llX %s_%d %.0f %.0f %.0f yaw %d hp %.0f %s%s%s %s", static_cast<unsigned long long>(f.id), kind, w.suffix, f.at[0], f.at[1], f.at[2], f.yaw, f.health,
+                    o.stay ? "follows" : "leads", f.angry ? " angry" : " calm", f.acting ? " scene" : "", does);
+            }
+        }
+        if (f.copies && f.health > 0) {  // is it going the way it looks?
+            struct Seen { float at[2]; uint64_t when; };
+            static std::map<uint32_t, Seen> seen;
+            Seen& s = seen[p];
+            if (now - s.when >= 100) {
+                const float dx = f.at[0] - s.at[0], dy = f.at[1] - s.at[1], pace = std::hypot(dx, dy) / ((now - s.when) * 0.001f);
+                const int off = static_cast<int16_t>(static_cast<int>(std::atan2(dy, dx) * 10430.378f) - f.yaw) / 182;
+                char text[96] = "walks";
+                const int on = AskInt(p, kAnimOn, Code().Int(0));
+                if (on) NameText(AskInt(p, kAnimName, Code().Int(on)), text, sizeof text);
+                for (int ch = 1; !on && ch < 12; ++ch) {
+                    const int h = AskInt(p, kAnimOn, Code().Int(ch));
+                    if (!h || !(AskInt(p, kAnimRuns, Code().Int(h)) & 1)) continue;
+                    char one[64] = "";
+                    NameText(AskInt(p, kAnimName, Code().Int(h)), one, sizeof one);
+                    snprintf(text + strlen(text), sizeof text - strlen(text), "|%d:%s", ch, one);
+                }
+                if (s.when && pace > (f.angry ? 150 : 40)) Log("way: %d %s, %.0f a second, %d degrees off, %s %.1f, want %08X walk %.0f own %.0f", w.suffix, f.angry ? o.acts ? "follows" : "leads" : o.stay ? "calm-follows" : "calm-leads", pace, off, text, f.actAt, o.act, o.walk, GetF(p + g_speedAt.at));
+                s = {{f.at[0], f.at[1]}, now};
+            }
+        }
+#endif
         if (f.isBot) Engine(p, f, now);
         float apart = 0;
         if (const char* drift = g_book->Drift(f, now, apart)) {
@@ -1098,7 +1303,7 @@ void FoesFrame(float seconds)
 void FoesBeforeSave()
 {
     std::unique_lock<std::mutex> hold(g_lock, std::try_to_lock);
-    if (hold.owns_lock() && PlayerObject() == g_forPlayer) ShotsBack(), BotRoom(g_forPlayer, 0), WaitAgain();
+    if (hold.owns_lock() && PlayerObject() == g_forPlayer) ShotsBack(), BotRoom(g_forPlayer, 0), WaitAgain(), AllWalk();
 }
 
 // Messages: 'F' reports, 'H' damage done, 'A' how much of it the host has taken,
@@ -1151,7 +1356,7 @@ void FoesTalk(uint64_t now, const NoteSender& send)
     if (now >= nextReport) {
         nextReport = now + 100;
         std::vector<FoeReport> all = g_book->Reports(g_foes);
-        constexpr size_t kEach = 30;
+        constexpr size_t kEach = 26;
         for (size_t i = 0; i < all.size(); i += kEach) {
             std::vector<uint8_t> m(1, 'F');
             size_t n = all.size() - i < kEach ? all.size() - i : kEach;
@@ -1222,7 +1427,7 @@ bool FoesHear(uint64_t now, const std::vector<uint8_t>& note)
     }
     if (note.size() > 3 && note.size() < 300 && note[0] == 'E') {
         std::lock_guard<std::mutex> hold(g_lock);
-        if (g_together && g_ventDo.size() < 4) g_ventDo.push_back(std::string(note.begin() + 1, note.end()));
+        if (g_together && g_ventDo.size() < 4) g_ventDo.push_back({std::string(note.begin() + 1, note.end()), GetTickCount64()});
         return true;
     }
     if (note.size() == 1 + sizeof(SisterChoice) && note[0] == 'C') {

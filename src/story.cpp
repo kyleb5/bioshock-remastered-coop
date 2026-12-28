@@ -113,12 +113,14 @@ bool Personal(const char* on, const char* label)
     static const char* const kOwn[] = {"MessageLevelStarted", "MessageSavegameRestored", "MessagePlayerResurrected",
                                        "MessagePlayerChangedMapUIRegion", "MessagePlayerFiredWeapon", "MessagePlayerUsedAbility",
                                        "MessagePlayerSavedGatherer", "MessagePlayerPacifiedGatherer", "MessagePlayerCollectedGatherer",
-                                       "MessagePlayerStartedSavingGatherer", "MessagePlayerStartedPacifyingGatherer"};
+                                       "MessagePlayerStartedSavingGatherer", "MessagePlayerStartedPacifyingGatherer",
+                                       "MessageAtlasAdamDrainStarted", "MessageAtlasTeleports", "MessageAtlasHasKnockedPlayerBack"};  // Fontaine: boss.cpp brings him to the same point
     for (const char* o : kOwn) if (!_stricmp(on, o)) return true;
     return !_stricmp(label, "BloodAlcoholLevel") || !_strnicmp(label, "SlotMachine", 11) ||  // each plays with their own money
            !_strnicmp(label, "Present_", 8) ||  // and has their own gift from Tenenbaum
            !_stricmp(label, "PlayerGotCrossbowScript") ||  // Cohen's too: this takes the present away
            (!_strnicmp(label, "Supply", 6) && strstr(label, "pickup")) ||  // the last fight: each picks up their own
+           !_stricmp(label, "AtlasHitsPlayerOffChairScript") ||  // only who stands before him is thrown back
            !_stricmp(label, "KillPawn");  // Hephaestus: whoever fell in, and nobody else
 }
 
@@ -401,7 +403,7 @@ void __fastcall OnInterpret(void* self, void*, void* frame, void* result)
         }
     }
     DownedMove(function, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(self)));
-    if (DownedUse(function)) return;
+    if (DownedUse(function) || BossUse(function, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(self)))) return;
     if (function && TravelBegins(function, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(self)), static_cast<uint32_t*>(frame)[4])) return;
     FoesBegins(function, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(self)), static_cast<uint32_t*>(frame)[4]);
     if (function && function == g_keypadHacked) KeypadHacked(static_cast<uint32_t>(reinterpret_cast<uintptr_t>(self)));

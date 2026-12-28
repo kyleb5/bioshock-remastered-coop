@@ -30,7 +30,8 @@ The zip holds only `Build\Final\dinput8.dll` and `How to install.txt`. A build o
 same as the released one, because the compiler writes the build time into it.
 
 The version players see is `BSCOOP_VERSION` in `src/version.h`. Raise `BSCOOP_PROTOCOL` there whenever the messages between the
-two games change: only games with the same protocol number connect. 0.30 to 0.35 share one.
+two games change: only games with the same protocol number connect. 0.30 to 0.35 share one, 0.37
+has its own.
 
 ## What to rebuild
 

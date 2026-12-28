@@ -86,6 +86,7 @@ reach the main menu. After two in a row, the next start runs without the mod, so
 | `finds` | diaries, plasmids, hacked machines and safes |
 | `travel` | going to another level together |
 | `downed` | going down, being helped up, watching |
+| `boss` | the fight against Fontaine |
 | `bag`, `loot` | what the joining player carries, and their own loot |
 | `overlay`, `rooms`, `gameart`, `friendtag` | names, arrows, notices, the lobby and the friend list |
 | `menu` | the co-op entries in the game's menu |

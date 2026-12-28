@@ -5,12 +5,12 @@ call "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliar
 if not exist out mkdir out
 if not "%~1"=="" if /i not "%~1"=="dinput8" goto after_dinput8
 rc /nologo /fo out\mod.res src\dinput8.rc || exit /b 1
-cl /nologo /W4 /O2 /MT /EHa /MP4 /LD src\dinput8_proxy.cpp src\dumper.cpp src\lobby.cpp src\session.cpp src\steamlink.cpp src\coop.cpp src\overlay.cpp src\menu.cpp src\gameart.cpp src\friendface.cpp src\ghost.cpp src\script.cpp src\foes.cpp src\story.cpp src\downed.cpp src\bag.cpp src\loot.cpp src\things.cpp src\carry.cpp src\flight.cpp src\props.cpp src\finds.cpp src\world.cpp src\ownmenu.cpp out\mod.res /Fo:out\ /Fe:out\dinput8.dll user32.lib shell32.lib bcrypt.lib d3d11.lib d3dcompiler.lib gdi32.lib /link /RELEASE /DEF:src\dinput8.def /IMPLIB:out\dinput8.lib || exit /b 1
+cl /nologo /W4 /O2 /MT /EHa /MP4 /LD src\dinput8_proxy.cpp src\dumper.cpp src\lobby.cpp src\session.cpp src\steamlink.cpp src\coop.cpp src\overlay.cpp src\menu.cpp src\gameart.cpp src\friendface.cpp src\ghost.cpp src\script.cpp src\foes.cpp src\boss.cpp src\story.cpp src\downed.cpp src\bag.cpp src\loot.cpp src\things.cpp src\carry.cpp src\flight.cpp src\props.cpp src\finds.cpp src\world.cpp src\ownmenu.cpp out\mod.res /Fo:out\ /Fe:out\dinput8.dll user32.lib shell32.lib bcrypt.lib d3d11.lib d3dcompiler.lib gdi32.lib /link /RELEASE /DEF:src\dinput8.def /IMPLIB:out\dinput8.lib || exit /b 1
 :after_dinput8
 if /i not "%~1"=="viewtest" goto after_viewtest
 if not exist out\view mkdir out\view
 rc /nologo /fo out\view\mod.res src\dinput8.rc || exit /b 1
-cl /nologo /W3 /O2 /MT /EHa /MP8 /DBSCOOP_VIEWTEST /LD src\testbot.cpp src\dinput8_proxy.cpp src\dumper.cpp src\lobby.cpp src\session.cpp src\steamlink.cpp src\coop.cpp src\overlay.cpp src\menu.cpp src\gameart.cpp src\friendface.cpp src\ghost.cpp src\script.cpp src\foes.cpp src\story.cpp src\downed.cpp src\bag.cpp src\loot.cpp src\things.cpp src\carry.cpp src\flight.cpp src\props.cpp src\finds.cpp src\world.cpp src\locallink.cpp src\ownmenu.cpp out\view\mod.res /Fo:out\view\ /Fe:out\view\dinput8.dll user32.lib shell32.lib ws2_32.lib bcrypt.lib d3d11.lib d3dcompiler.lib gdi32.lib /link /DEF:src\dinput8.def /IMPLIB:out\view\dinput8.lib || exit /b 1
+cl /nologo /W3 /O2 /MT /EHa /MP8 /DBSCOOP_VIEWTEST /LD src\testbot.cpp src\dinput8_proxy.cpp src\dumper.cpp src\lobby.cpp src\session.cpp src\steamlink.cpp src\coop.cpp src\overlay.cpp src\menu.cpp src\gameart.cpp src\friendface.cpp src\ghost.cpp src\script.cpp src\foes.cpp src\boss.cpp src\story.cpp src\downed.cpp src\bag.cpp src\loot.cpp src\things.cpp src\carry.cpp src\flight.cpp src\props.cpp src\finds.cpp src\world.cpp src\locallink.cpp src\ownmenu.cpp out\view\mod.res /Fo:out\view\ /Fe:out\view\dinput8.dll user32.lib shell32.lib ws2_32.lib bcrypt.lib d3d11.lib d3dcompiler.lib gdi32.lib /link /DEF:src\dinput8.def /IMPLIB:out\view\dinput8.lib || exit /b 1
 :after_viewtest
 if not "%~1"=="" if /i not "%~1"=="load_test" goto after_load_test
 cl /nologo /W4 /O2 /MT /EHsc test\load_test.cpp /Fo:out\ /Fe:out\load_test.exe || exit /b 1
@@ -43,6 +43,10 @@ if not "%~1"=="" if /i not "%~1"=="foes_test" goto after_foes_test
 if not exist out\foes mkdir out\foes
 cl /nologo /W4 /O2 /MT /EHsc test\foes_test.cpp /Fo:out\foes\ /Fe:out\foes_test.exe || exit /b 1
 :after_foes_test
+if not "%~1"=="" if /i not "%~1"=="boss_test" goto after_boss_test
+if not exist out\boss mkdir out\boss
+cl /nologo /W4 /O2 /MT /EHsc test\boss_test.cpp /Fo:out\boss\ /Fe:out\boss_test.exe || exit /b 1
+:after_boss_test
 if not "%~1"=="" if /i not "%~1"=="downed_test" goto after_downed_test
 if not exist out\downed mkdir out\downed
 cl /nologo /W4 /O2 /MT /EHsc test\downed_test.cpp /Fo:out\downed\ /Fe:out\downed_test.exe || exit /b 1

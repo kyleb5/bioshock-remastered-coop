@@ -2,6 +2,21 @@
 
 Both players need the same version.
 
+## 0.37
+
+- The fight against Fontaine is the same for both players: he sits down, is drained and gets up together, and the ending
+  starts for both.
+- Proving Grounds: the Little Sister you escort dies in both games or in neither, and there is only ever one of her.
+- She walks, stops and kneels at the same places in both games, and only waits when neither of you is with her.
+  Under fire she hides in the same place for both.
+- Enemies no longer run backwards, walk on the spot or slide across the floor while they follow your friend's game.
+- Enemies leave players alone who are down or watching.
+- A downed friend no longer lies inside walls or hangs in the air, and can be revived from wherever you see them.
+- You can see your friend stab Fontaine with the needle.
+- HOLD TO REVIVE no longer covers the game's first aid hint.
+
+Does not work together with older versions (0.36 was never released), so both players have to update.
+
 ## 0.35
 
 - Parts that were only for testing are gone from the mod: the link between two copies on one PC, and a tool that listed the
@@ -38,7 +53,7 @@ Works together with 0.30 to 0.34.
 - After a failed load, the joining player's game does not save.
 - The words shown while you are being revived no longer cover the subtitles.
 
-0.30 to 0.35 were checked with two copies on one PC and by the automatic tests. Not yet played on two PCs.
+0.30 to 0.37 were checked with two copies on one PC and by the automatic tests. Not yet played on two PCs.
 
 ## 0.29
 

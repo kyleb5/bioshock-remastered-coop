@@ -31,6 +31,7 @@ bool GhostBone(const GhostEngine& e, uint32_t body, int bone, float at[3]);  // 
 
 bool GhostShown();  // our body is in the level right now; game thread
 int GhostShots(struct Streak* out, int most);  // bullets in the air right now. Any thread
+bool GhostMiddle(float out[3]);  // of the body as it is shown, which lies clear of walls
 bool GhostHead(float out[3]);  // just above the body's head; false with no body shown. Any thread
 
 // Where the body should be. Call from any thread; `want` false removes it. `inside`:

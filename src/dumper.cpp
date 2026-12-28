@@ -581,6 +581,8 @@ bool g_borrowed = false;
 float g_borrowAt[3];
 int g_borrowTurn[3];
 
+bool g_from = false;       // the view starts from here, not from where the body is
+float g_fromAt[3];
 float g_liePart = 0, g_lieHeight = 0;
 int g_liePitch = 0, g_lieRoll = 0;
 uint64_t g_lieAt = 0;
@@ -591,6 +593,9 @@ void __fastcall MyCalcView(void* self, void*, void** actor, float* at, int* turn
     g_calcView(self, actor, at, turn);
     if (!drawing) return;
     int pitch = turn[0];
+    float body[3];
+    if (g_from && g_track.lastPlayer && SafeCopy(body, g_track.lastPlayer + g_track.location, sizeof body))
+        for (int i = 0; i < 3; ++i) at[i] += g_fromAt[i] - body[i];
     if (g_borrowed) {
         memcpy(at, g_borrowAt, sizeof g_borrowAt), memcpy(turn, g_borrowTurn, sizeof g_borrowTurn);
         pitch = turn[0];
@@ -626,6 +631,12 @@ static int OwnPitch()
 {
     std::lock_guard<std::mutex> hold(g_viewLock);
     return g_viewPitch;
+}
+
+void CameraFrom(const float* at)
+{
+    g_from = at != nullptr;
+    if (at) memcpy(g_fromAt, at, sizeof g_fromAt);
 }
 
 void CameraLie(float part, float height, int pitch, int roll)

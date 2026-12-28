@@ -42,6 +42,7 @@ bool CameraNow(Camera& out);  // what the player sees through; quick, any thread
 void CameraBorrow(const float* at, const int* turn);  // look from here instead; null ends it. Game's thread
 // Brings the player's own view down to this height and tilts it, by `part` of the
 // way (0 ends it). Has to be kept up: it lets go by itself after a second. Game's thread.
+void CameraFrom(const float* at);  // the view starts from here instead of from the body; null ends it
 void CameraLie(float part, float height, int pitch, int roll);
 bool PlayerAlive();
 // Paused: in a menu or a film; loading; on the "press a key" screen after it; and a key was pressed there.

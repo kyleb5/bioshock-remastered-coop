@@ -4,7 +4,6 @@
 
 - The game can crash when many beehives burn at once, as in the Farmer's Market. It happened once, on 0.18. The likely cause
   is a level script that then starts hundreds of times. Since 0.30 far fewer start; whether that cures it is not certain.
-- A Little Sister who is being escorted can vanish in one player's game.
 
 ## Looks different for the two of you
 
@@ -20,6 +19,6 @@
 ## Other
 
 - The cause of a rare error in the friend's body is not known. The body recovers from it.
-- The last levels and the final fight have not been tested.
+- Proving Grounds and the final fight have only been tried in parts, with two copies on one PC.
 - Achievements for the joining player have not been tested.
 - Only two players.

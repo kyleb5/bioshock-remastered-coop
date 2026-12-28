@@ -3,6 +3,7 @@
 #include "friendtag.h"
 #include "script.h"
 #include "downed.h"
+#include "lie.h"
 #include "motion.h"
 
 #include <atomic>
@@ -263,6 +264,7 @@ const struct { uint8_t weapon; bool still; const char* model; } kModels[] = {
     {kMachineGun, true, "WP_AI_TommyGun.WP_AI_TommyGun"}, {kMachineGun, false, "WP_TommyGun.TommyGunMESH"},
     {kShotgun, false, "WP_Shotgun.WP_ShotgunMesh"}, {kGrenadeLauncher, false, "WP_GrenadeLauncher.WP_GrenadeLauncherMesh"},
     {kCrossbow, false, "WP_Crossbow.WP_CrossbowMesh"}, {kChemThrower, false, "WP_ChemicalThrower.WP_ChemicalThrowerMesh"},
+    {kNeedle, false, "WP_GathererGun.PlayerGathererGunMesh"},  // only in the last level
 };
 // Where a splicer holds it, best first.
 constexpr int kGrips = 3;
@@ -297,7 +299,7 @@ rig::Motion g_motion;
 rig::Bone g_bones[rig::Skeleton::kMost];  // where each one is, in the body's own space
 int g_actionSeen = -1;
 std::mutex g_headLock;
-float g_head[3];
+float g_head[3], g_middle[3];
 bool g_headShown = false;
 
 // The first of these the loaded level has is what the friend looks like.
@@ -614,6 +616,17 @@ Ground GroundUnder(uint32_t body, int trace, const float at[3], float yaw)
     return g;
 }
 
+// Beside the wall it fell against, not in it. Asked once for each place somebody falls.
+Lay LayHere(uint32_t body, int trace, const float at[3], float yaw)
+{
+    const float way = yaw * 3.14159265f / 32768, c = std::cos(way), s = std::sin(way);
+    const float knee = at[2] - kMiddle + 50;  // over steps, under tables' tops
+    return LayOut([&](float angle, float ahead, float right) {
+        const float from[3] = {at[0] + ahead * c - right * s, at[1] + ahead * s + right * c, knee}, to[3] = {std::cos(way + angle), std::sin(way + angle), 0};
+        return Reach(body, trace, from, to, 130);
+    });
+}
+
 void Draw(const GhostEngine& e, uint32_t actor, int how)
 {
     uint32_t result[4] = {};
@@ -694,6 +707,22 @@ void Act(const Request& r, float seconds)
 
     float at[3] = {r.at.location[0], r.at.location[1], r.at.location[2] + kRaise};
     int rot[3] = {0, r.at.rotation[1], 0};
+    static bool placed = false;
+    static float fellAt[3];
+    static int fellYaw = 0;
+    static Lay lay_;
+    if (g_body && LifeDown(r.at.life) && r.trace >= 0) {
+        if (!placed || std::hypot(std::hypot(at[0] - fellAt[0], at[1] - fellAt[1]), at[2] - fellAt[2]) > 12) {
+            if (!placed) fellYaw = rot[1];
+            memcpy(fellAt, at, sizeof fellAt), placed = true;
+            lay_ = LayHere(g_body, r.trace, fellAt, static_cast<float>(fellYaw));
+            if (lay_.turn || lay_.ahead || lay_.right)
+                Log("body: lies clear of a wall, turned %.0f degrees, %.0f ahead, %.0f aside", lay_.turn * 57.3f, lay_.ahead, lay_.right);
+        }
+        const float way = fellYaw * 3.14159265f / 32768 + lay_.turn;
+        at[0] += lay_.ahead * std::cos(way) - lay_.right * std::sin(way), at[1] += lay_.ahead * std::sin(way) + lay_.right * std::cos(way);
+        rot[1] = static_cast<int>(way * 10430.378f);
+    } else placed = false;
     if (g_body) {
         // Reports come 20 times a second or less; glide between them.
         float d[3] = {at[0] - g_at[0], at[1] - g_at[1], at[2] - g_at[2]};
@@ -776,6 +805,7 @@ void PlaceHead()
     std::lock_guard<std::mutex> hold(g_headLock);
     g_headShown = g_body != 0;
     rig::V top = g_skeleton.count ? g_bones[g_skeleton.Find("head")].at : rig::V{0, 0, 145};
+    memcpy(g_middle, g_at, sizeof g_middle);
     // Steady over the middle while on their feet; over the face when lying down.
     float low = rig::Clamp((110 - top.z) / 60, 0, 1);
     InLevel({top.x * low, top.y * low, top.z + (g_skeleton.InSuit() ? 52 : 37) - 6 * low}, g_head);
@@ -931,6 +961,13 @@ int GhostShots(Streak* out, int most)
         if (s.at && n < most && StreakAt(s.from, s.way, static_cast<float>(Ticks() - s.at) / rate, out[n])) ++n;
     if (g_bolt.at) n += BoltAt(g_bolt.from, g_bolt.way, static_cast<float>(Ticks() - g_bolt.at) / rate, out + n, most - n, g_bolt.reach);
     return n;
+}
+
+bool GhostMiddle(float out[3])
+{
+    std::lock_guard<std::mutex> hold(g_headLock);
+    if (g_headShown) memcpy(out, g_middle, sizeof g_middle);
+    return g_headShown;
 }
 
 bool GhostHead(float out[3])
