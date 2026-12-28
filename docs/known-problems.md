@@ -4,6 +4,8 @@
 
 - The game can crash when many beehives burn at once, as in the Farmer's Market. It happened once, on 0.18. The likely cause
   is a level script that then starts hundreds of times. Since 0.30 far fewer start; whether that cures it is not certain.
+- It also crashed once in the Farmer's Market while both players used Insect Swarm, fire and ice on the same enemies. The
+  cause is not known yet. If it happens to you, please send `bscoop.log`.
 
 ## Looks different for the two of you
 
