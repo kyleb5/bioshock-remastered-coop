@@ -1360,7 +1360,7 @@ void CoopTick()
         CarryPrepare(shared);
         FlightPrepare(shared);
         PropsPrepare(shared);
-        FindsPrepare(shared);
+        FindsPrepare(shared, g_wire.IsHost());
         StoryPrepare(shared, shared ? at->location : nullptr, shared ? at->rotation[1] : 0);
         static int said = -1;
         int state = !shared ? 0 : !local.paused ? 1 : at->paused ? 3 : 2;

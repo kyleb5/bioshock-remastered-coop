@@ -2,6 +2,12 @@
 
 Both players need the same version.
 
+## 0.39
+
+- Photos count for both players: research points, damage bonuses, tonics and the achievements for it. Photos the host took
+  earlier count for a friend about a minute after they join.
+- Each player has their own use of every weapon upgrade machine, also when the host had used it before the friend joined.
+
 ## 0.38
 
 - Fixed getting stuck in Apollo Square and Olympus Heights: after the first dose of Lot 192 the second one could not be
@@ -59,7 +65,7 @@ Works together with 0.30 to 0.34.
 - After a failed load, the joining player's game does not save.
 - The words shown while you are being revived no longer cover the subtitles.
 
-0.30 to 0.38 were checked with two copies on one PC and by the automatic tests. Not yet played on two PCs.
+0.30 to 0.39 were checked with two copies on one PC and by the automatic tests. Not yet played on two PCs.
 
 ## 0.29
 

@@ -1,5 +1,5 @@
 // What one player finds or hacks is the other's as well: diaries, plasmids and
-// tonics lying about, machines, safes. Ammunition, money and the like are not here:
+// tonics lying about, machines, safes, photos for research. Ammunition, money and the like are not here:
 // everyone picks up their own.
 #include "shared.h"
 #include "dumper.h"
@@ -14,24 +14,29 @@
 
 namespace {
 
-enum { kTaken, kUsed, kPlay, kHackMachine, kHackSafe, kKeypad, kWatched };
+enum { kTaken, kUsed, kPlay, kHackMachine, kHackSafe, kKeypad, kResearch, kWatched };
 const char* const kWatch[kWatched] = {"ShockGame.ShockPlayer.OnPickedUpInventoryItem", "ShockGame.Pickup.OnUsed", "ShockGame.ShockPlayer.PlayLogEntry",
-                                      "ShockGame.ShockMachine.OnHackSucceeded", "ShockGame.SecurityCrate.OnHackSucceeded", "ShockGame.KeypadContainer.KeypadUsed"};
+                                      "ShockGame.ShockMachine.OnHackSucceeded", "ShockGame.SecurityCrate.OnHackSucceeded", "ShockGame.KeypadContainer.KeypadUsed",
+                                      "ShockGame.ShockPlayer.ResearchPhotoGroup"};
 uint32_t g_watch[kWatched];
 
-enum { kLogType, kLogName, kJournal, kManager, kTracks, kSlots, kInSlots, kLifeSpan, kNoScreen, kFields };
+enum { kLogType, kLogName, kJournal, kManager, kTracks, kSlots, kInSlots, kLifeSpan, kNoScreen, kStudies, kAwards, kFields };
 Field g_f[kFields] = {{"ShockPlayer", "CurrentlyPlayingLogType", 0}, {"ShockPlayer", "CurrentlyPlayingLogName", 0}, {"ShockPlayer", "JournalEntries", 0},
                       {"ShockPlayer", "PlasmidManager", 0}, {"PlasmidManager", "Tracks", 0}, {"PlasmidTrack", "UnlockedSlots", 0},
-                      {"PlasmidTrack", "Plasmids", 0}, {"Actor", "LifeSpan", 0}, {"ShockPlayer", "disableInventoryWarnings", 0}};
+                      {"PlasmidTrack", "Plasmids", 0}, {"Actor", "LifeSpan", 0}, {"ShockPlayer", "disableInventoryWarnings", 0},
+                      {"ShockPlayer", "ResearchTracks", 0}, {"ShockPlayer", "AwardAchievementsManager", 0}};
 struct Bit { const char* path; Field field; uint32_t mask; };
 enum { kMachineHacked, kSafeHacked, kSafeOpen, kKeypadOpen, kShown, kBoxOpen, kBits };
 Bit g_bit[kBits] = {{"ShockGame.ShockMachine.bIsHacked", {"ShockMachine", "bIsHacked", 0}, 0}, {"ShockGame.SecurityCrate.bIsHacked", {"SecurityCrate", "bIsHacked", 0}, 0},
                     {"ShockGame.SecurityCrate.bIsUnlocked", {"SecurityCrate", "bIsUnlocked", 0}, 0}, {"ShockGame.KeypadContainer.IsUnlocked", {"KeypadContainer", "IsUnlocked", 0}, 0},
                     {"VengeanceShared.ReactiveActor.bShowHudElements", {"ReactiveActor", "bShowHudElements", 0}, 0},
                     {"ShockGame.AnimatedContainer.bIsOpened", {"AnimatedContainer", "bIsOpened", 0}, 0}};
-enum { cGive, cUsed, cPlayAt, cHas, cAdd, cEquip, cTrackOf, cOpen, cKeypad, cEffect, cGood, cIsBroken, cSmash, kCalls };
+enum { cGive, cUsed, cPlayAt, cHas, cAdd, cEquip, cTrackOf, cOpen, cKeypad, cEffect, cGood, cIsBroken, cSmash, cStudy, cLevelOf, cStudied, kCalls };
 const char* const kCallNames[kCalls] = {"GiveItemClass", "OnUsed", "PlayLogEntryAtIndex", "IsPlasmidAvailable", "AddAvailablePlasmid", "EquipPlasmid",
-                                        "GetTrackForPlasmid", "Open", "KeypadUsed", "TriggerEffectEvent", "HackSucceeded", "IsBroken", "TakeScriptedDamage"};
+                                        "GetTrackForPlasmid", "Open", "KeypadUsed", "TriggerEffectEvent", "HackSucceeded", "IsBroken", "TakeScriptedDamage", "testAddResearchPoints",
+                                        "GetResearchLevelForTrack", "ResearchedTrack"};
+// The game's list of what can be photographed, and what it hands to ResearchPhotoGroup.
+constexpr uint32_t kStudySize = 0x28, kStudyShown = 8, kStudyResistance = 0x14, kStudyScore = 0x1C, kPhotoResistance = 8, kPhotoPoints = 0x10, kPhotoBonus = 0x14;
 int g_call[kCalls];
 
 std::mutex g_lock;
@@ -49,6 +54,12 @@ struct State { char kind; uint64_t id; };
 std::vector<State> g_states, g_there;      // as it is here, and as the friend tells
 size_t g_statesNext = 0;
 uint64_t g_statesAt = 0;
+bool g_host = false;
+bool g_studying = false;                   // research goes on in this frame; what it hands out is for both
+uint32_t g_reward = 0;                     // what the friend's photo just brought here
+uint64_t g_studiedAt = 0;                  // the friend's last photo that counted here
+struct Behind { uint32_t score; int heard; };
+std::map<uint32_t, Behind> g_behind;       // where the host's research is further
 std::map<uint32_t, uint64_t> g_heard;   // diaries played for the friend, and when
 
 uint32_t Get(uint32_t at) { uint32_t v = 0; Peek(&v, at, 4); return v; }
@@ -85,6 +96,22 @@ int InJournal(uint32_t player, uint32_t diary)
     if (!Peek(list, player + g_f[kJournal].at, sizeof list) || list[1] > 500) return -1;
     for (uint32_t i = 0; i < list[1]; ++i) if (Get(list[0] + 8 * i) == diary) return static_cast<int>(i);
     return -1;
+}
+
+uint32_t Short(const std::string& s)
+{
+    uint32_t h = 2166136261u;
+    for (char c : s) h = (h ^ static_cast<uint8_t>(c >= 'A' && c <= 'Z' ? c + 32 : c)) * 16777619u;
+    return h;
+}
+
+std::vector<uint32_t> Studies(uint32_t player)
+{
+    uint32_t list[2] = {};
+    std::vector<uint32_t> out;
+    if (Peek(list, player + g_f[kStudies].at, sizeof list) && list[0] && list[1] <= 40)
+        for (uint32_t i = 0; i < list[1]; ++i) out.push_back(list[0] + kStudySize * i);
+    return out;
 }
 
 // The other game's copy fades as if picked up.
@@ -132,11 +159,69 @@ void Plasmid(uint32_t player, uint32_t cls, uint32_t pickup)
     Log("finds: %s from your friend, %s", word.c_str(), in ? "equipped" : "no free slot");
 }
 
+// Into a free slot if there is one. The game's own screen for that stays away.
+bool IntoSlot(uint32_t player, int name)
+{
+    uint32_t track = 0;
+    ScriptCall(player, g_call[cTrackOf], Code().Name(name), &track);
+    const uint32_t manager = Get(player + g_f[kManager].at), slots = manager && (track &= 255) < 8 ? Get(manager + g_f[kTracks].at + 4 * track) : 0;
+    const uint32_t open = slots ? Get(slots + g_f[kSlots].at) : 0;
+    for (uint32_t i = 0; i < open && i < 6; ++i)
+        if (Get(slots + g_f[kInSlots].at + 8 * i) == static_cast<uint32_t>(name)) return true;
+    for (uint32_t i = 0; i < open && i < 6; ++i)
+        if (!Get(slots + g_f[kInSlots].at + 8 * i)) return ScriptCall(player, g_call[cEquip], Code().Name(name).Int(static_cast<int>(i)));
+    return false;
+}
+
+// The friend's photo as if it had been taken here: points, levels, what a level brings, the achievement.
+bool Study(uint32_t player, uint32_t study, int points, int resistance, bool say)
+{
+    const int name = static_cast<int>(Get(study));
+    uint32_t before = 0, after = 0;
+    ScriptCall(player, g_call[cLevelOf], Code().Name(name), &before);
+    uint32_t& quiet = *reinterpret_cast<uint32_t*>(static_cast<uintptr_t>(player + g_f[kNoScreen].at));
+    const uint32_t loud = quiet & 1, had = Get(study + kStudyResistance);
+    quiet |= 1;
+    g_studying = true, g_reward = 0;
+    ScriptCall(player, g_call[cStudy], Code().Name(name).Int(points));
+    const uint32_t reward = g_reward;
+    const bool in = reward && IntoSlot(player, NameNumber(reward));
+    g_studying = false, g_reward = 0;
+    quiet = (quiet & ~1u) | loud;
+    // That way in leaves the resistance empty.
+    if (!Get(study + kStudyResistance)) *reinterpret_cast<uint32_t*>(static_cast<uintptr_t>(study + kStudyResistance)) = resistance > 0 ? resistance : had;
+#ifndef BSCOOP_VIEWTEST  // a test must not count for the achievements of whoever runs it
+    if (const uint32_t awards = Get(player + g_f[kAwards].at)) ScriptCall(awards, g_call[cStudied], Code().Name(name));
+#endif
+    ScriptCall(player, g_call[cLevelOf], Code().Name(name), &after);
+    Log("finds: %d points of research on %s from your friend, level %u to %u%s%s", points, Word(name).c_str(), before, after, reward ? ", with " : "", reward ? Word(NameNumber(reward)).c_str() : "");
+    if (after <= before) return false;
+    wchar_t wide[64] = L"";
+    char shown[200] = "";
+    if (const uint32_t text = Get(study + kStudyShown)) Peek(wide, text, sizeof wide - 2);
+    WideCharToMultiByte(CP_UTF8, 0, wide, -1, shown, sizeof shown, nullptr, nullptr);
+    if (say) OverlayNotice((std::string("Your friend's photo: ") + (*shown ? shown : "research") + " is now at level " + std::to_string(after) +
+                            (!reward ? "." : in ? ". It gave you a new tonic." : ". It gave you a new tonic: equip it at a Gene Bank.")).c_str());
+    return true;
+}
+
 void Do(uint32_t player, const std::string& what)
 {
     const char kind = what[0];
     const size_t bar = what.find('|');
     const std::string first = what.substr(1, bar == std::string::npos ? bar : bar - 1), second = bar == std::string::npos ? "" : what.substr(bar + 1);
+    if (kind == 'R') {  // Rtrack|points|resistance|count
+        const size_t next = second.find('|'), last = second.rfind('|');
+        const int points = atoi(second.c_str());
+        if (next == std::string::npos || last <= next || points <= 0 || points > 5000) return;
+        const std::string resistance = second.substr(next + 1, last - next - 1);
+        const char* text = resistance.c_str();
+        int number = 0;
+        if (!resistance.empty()) FindNameNumbers(&text, 1, &number);
+        g_studiedAt = GetTickCount64();
+        for (uint32_t s : Studies(player)) if (Word(static_cast<int>(Get(s))) == first) { Study(player, s, points, number, true); return; }
+        return;
+    }
     if (kind == 'I' || kind == 'P') {
         const uint32_t cls = FindObject("Class", first.c_str());
         if (!cls) return Log("finds: %s is not known in this level", first.c_str());
@@ -185,7 +270,19 @@ bool FindsCall(uint32_t function, uint32_t self, uint32_t locals)
 {
     int which = 0;
     while (which < kWatched && g_watch[which] != function) ++which;
-    if (which == kWatched || !g_ready || g_byFriend) return false;
+    if (which == kWatched || !g_ready) return false;
+    if (which == kTaken && g_studying && IsClass(Get(locals), "Plasmid")) {
+        BagFound(Word(NameNumber(Get(locals))).c_str());
+        if (g_byFriend) g_reward = Get(locals);
+    }
+    if (g_byFriend) return false;
+    if (which == kResearch) {
+        static int count = 0;
+        const int points = static_cast<int>(Get(locals + kPhotoPoints)) + static_cast<int>(Get(locals + kPhotoBonus)), resistance = static_cast<int>(Get(locals + kPhotoResistance));
+        g_studying = true;
+        if (points > 0) Tell("R" + Word(static_cast<int>(Get(locals))) + "|" + std::to_string(points) + "|" + (resistance ? Word(resistance) : "") + "|" + std::to_string(++count));
+        return false;
+    }
     if (which == kUsed) {
         g_pickup = self;
     } else if (which == kPlay) {
@@ -207,7 +304,7 @@ bool FindsCall(uint32_t function, uint32_t self, uint32_t locals)
     return false;
 }
 
-void FindsPrepare(bool together)
+void FindsPrepare(bool together, bool host)
 {
     static uint32_t forPlayer = 0;
     const uint32_t player = PlayerObject();
@@ -245,19 +342,19 @@ void FindsPrepare(bool together)
         std::lock_guard<std::mutex> hold(g_lock);
         g_found.swap(found), g_foundNew = true;
         g_states.clear(), g_there.clear();
-        // The rest was in the level before; a diary or a plasmid is still news.
-        for (size_t i = g_tell.size(); i--;) if (g_tell[i][0] != 'I') g_tell.erase(g_tell.begin() + i);
+        // The rest was in the level before; a diary, a plasmid or a photo is still news.
+        for (size_t i = g_tell.size(); i--;) if (g_tell[i][0] != 'I' && g_tell[i][0] != 'R') g_tell.erase(g_tell.begin() + i);
         g_ready = all;
     }
     std::lock_guard<std::mutex> hold(g_lock);
     if (together) g_togetherAt = GetTickCount64();
     else if (GetTickCount64() - g_togetherAt > 60000) g_do.clear();
-    g_together = together;
+    g_together = together, g_host = host;
 }
 
 void FindsFrame()
 {
-    g_pickup = 0;
+    g_pickup = 0, g_studying = false;
     const uint32_t player = PlayerObject();
     PlayerState me = {};
     if (!g_ready || !player || !PlayerNow(me)) return;
@@ -275,7 +372,7 @@ void FindsFrame()
     std::vector<std::string> todo;
     {
         std::lock_guard<std::mutex> hold(g_lock);
-        if (g_foundNew) g_stations.swap(g_found), g_found.clear(), g_smashed.clear(), g_foundNew = false;
+        if (g_foundNew) g_stations.swap(g_found), g_found.clear(), g_smashed.clear(), g_behind.clear(), g_foundNew = false;
         if (!g_do.empty() && !DownedLife()) todo.swap(g_do);
     }
     static uint64_t looked = 0;
@@ -310,20 +407,41 @@ void FindsFrame()
                     if (s.kind != 'C') Log("drift: %s is so for your friend, not here", todo.back().c_str());
                 }
         }
+        // The host's photos from before count as well. Twice the same: one just taken comes by itself.
+        const std::vector<uint32_t> studies = Studies(player);
+        for (const State& t : there) {
+            if (t.kind != 't') continue;
+            Behind& b = g_behind[static_cast<uint32_t>(t.id >> 32)];
+            const uint32_t score = static_cast<uint32_t>(t.id);
+            b = {score, b.score == score ? b.heard + 1 : 1};
+        }
+        if (g_host)
+            for (uint32_t s : studies)
+                if (const uint32_t score = Get(s + kStudyScore)) on.push_back({'t', static_cast<uint64_t>(Short(Word(static_cast<int>(Get(s))))) << 32 | score});
         std::lock_guard<std::mutex> hold(g_lock);
         g_states.swap(on);
     }
     Meanwhile<bool> theirs(g_byFriend, true);
     for (const std::string& s : todo) Do(player, s);
+    if (g_behind.empty() || g_host || DownedLife() || GetTickCount64() - g_studiedAt < 12000 || !ThingsSettled()) return;
+    bool more = false;
+    for (uint32_t s : Studies(player)) {
+        auto b = g_behind.find(Short(Word(static_cast<int>(Get(s)))));
+        if (b == g_behind.end() || b->second.heard < 2 || b->second.score > 20000) continue;
+        const int points = static_cast<int>(b->second.score) - static_cast<int>(Get(s + kStudyScore));
+        g_behind.erase(b);
+        if (points > 0) more |= Study(player, s, points, 0, false);
+    }
+    if (more) OverlayNotice("The photos your friend took before now count for you too.");
 }
 
 void FindsMark(bool arriving)
 {
     std::lock_guard<std::mutex> hold(g_lock);
-    for (size_t i = g_tell.size(); i--;) if (!arriving || g_tell[i][0] != 'I') g_tell.erase(g_tell.begin() + i);
+    for (size_t i = g_tell.size(); i--;) if (!arriving || (g_tell[i][0] != 'I' && g_tell[i][0] != 'R')) g_tell.erase(g_tell.begin() + i);
     if (!arriving || g_tell.empty()) return;
     Log("finds: %u found while the host was loading, still told of", static_cast<unsigned>(g_tell.size()));
-    for (const std::string& t : g_tell) if (g_do.size() < 50) g_do.push_back(t);
+    for (const std::string& t : g_tell) if (t[0] == 'I' && g_do.size() < 50) g_do.push_back(t);
 }
 
 void FindsTalk(const NoteSender& send)

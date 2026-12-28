@@ -92,7 +92,7 @@ void LootEmptied(std::set<uint64_t>& emptied);        // the mod's thread; adds 
 void LootFrame();                                     // the game's thread
 
 // Diaries, plasmids lying about and hacked machines: what one player gets, both get.
-void FindsPrepare(bool together);
+void FindsPrepare(bool together, bool host);
 void FindsFrame();
 void FindsTalk(const NoteSender& send);
 bool FindsHear(const std::vector<uint8_t>& note);
