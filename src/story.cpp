@@ -181,6 +181,51 @@ void CameThrough(uint32_t script)
     if (!now.empty()) Log("story: this player is through as well; the way shuts behind them");
 }
 
+// The sister at the end of the Proving Grounds has given her needle to the friend. Here
+// she does what she does after that, and there is nothing more to take from her.
+void PutAway(uint32_t script)
+{
+    static Field on[] = {{"ActionPlayAnimation", "TargetActors", 0}, {"ReactiveActor", "bShowHudElements", 0}, {"Actor", "Attached", 0}};
+    static int hide[2] = {};
+    static uint32_t offered = 0;
+    if (!on[0].at || !on[1].at || !on[2].at) FindFields(on, 3);
+    const char* names[] = {"SetHidden", "UnTriggerEffectEvent"};
+    if (hide[0] <= 0) FindNameNumbers(names, 2, hide);
+    if (!offered) {
+        const uint32_t flag = FindObject("BoolProperty", "VengeanceShared.ReactiveActor.bShowHudElements");
+        if (!flag || !Peek(&offered, flag + 0x9C, 4)) offered = 0;
+    }
+    uint32_t list[2] = {};
+    if (!on[0].at || !on[1].at || !offered || g_wayCall <= 0 || !Peek(list, script + 0x458, sizeof list) || list[1] > 300) return;
+    for (uint32_t i = 0; i < list[1]; ++i) {
+        const uint32_t action = Get(list[0] + 4 * i);
+        char kind[64] = "";
+        NameText(NameNumber(ClassOf(action)), kind, sizeof kind);
+        if (strcmp(kind, "ActionPlayAnimation")) continue;
+        uint32_t result[64] = {}, whom[2] = {};
+        if (!ScriptCall(action, g_wayCall, Code(), result) || !Peek(whom, action + on[0].at, sizeof whom) || !whom[1] || whom[1] > 8) return;
+        const uint32_t she = Get(whom[0]);
+        if (!she || !IsKind(she, "ReactiveActor")) return;
+        *reinterpret_cast<uint32_t*>(static_cast<uintptr_t>(she + on[1].at)) &= ~offered;
+        uint32_t held[2] = {};
+        int gone = 0;
+        if (on[2].at && Peek(held, she + on[2].at, sizeof held) && held[1] <= 32)
+            for (uint32_t k = 0; k < held[1]; ++k) {
+                const uint32_t it = Get(held[0] + 4 * k);
+                char label[64] = "";
+                if (it) NameText(static_cast<int>(Get(it + g_f[kLabel].at)), label, sizeof label);
+                if (_stricmp(label, "QuestGun")) continue;
+                const char* light[] = {"QuestLightOn"};
+                int lit = 0;
+                FindNameNumbers(light, 1, &lit);
+                if (lit > 0 && hide[1] > 0) ScriptCall(it, hide[1], Code().Name(lit));
+                gone += hide[0] > 0 && ScriptCall(it, hide[0], Code().Bool(true));
+            }
+        Log("story: she has no needle left to give here, %d taken out of her hands, %u there", gone, held[1]);
+        return;
+    }
+}
+
 // True: not now.
 bool LeaveOpen(uint32_t function, uint32_t action)
 {
@@ -672,6 +717,7 @@ void StoryFrame()
     FinishWalk(now);
     if (g_shutFor != PlayerObject()) g_shutFor = PlayerObject(), g_shut.clear(), g_rootOf.clear(), g_through.clear();
     std::vector<uint32_t> start;
+    uint32_t away = 0;  // the script of the needle the friend was given
     bool scene = false, far_ = false;
     struct Given { uint32_t cls; int count; uint64_t again; };
     std::vector<Given> items;
@@ -715,8 +761,7 @@ void StoryFrame()
             NameText(static_cast<int>(Get(it->second + g_f[kLabel].at)), label, sizeof label);
             if (!_stricmp(label, "BackingUp")) {
                 // The end of the Proving Grounds: the sister hands her needle to whoever stands
-                // before her. The other one only gets on with the story, wherever they are, and
-                // can still go and take it.
+                // before her. The other one only gets on with the story, wherever they are.
                 uint32_t rest = 0;
                 for (const auto& l : g_byLabel) {
                     NameText(static_cast<int>(l.first), label, sizeof label);
@@ -725,6 +770,7 @@ void StoryFrame()
                 if (rest) {
                     Log("story: the needle was handed to your friend, the way on is open here too");
                     start.push_back(rest);
+                    away = it->second;
                     continue;
                 }
             }
@@ -791,6 +837,7 @@ void StoryFrame()
         Code c;
         if (ScriptCall(keypad, g_keypadUsed, c.Bool(true))) Log("story: your friend hacked a keypad, open here too");
     }
+    if (away) PutAway(away);
     for (uint32_t s : start) {
         ForFriend(s);
         Meanwhile<bool> ours(g_ours, true);

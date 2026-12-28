@@ -2,6 +2,13 @@
 
 Both players need the same version.
 
+## 0.41
+
+- The end of Proving Grounds: only one of you has to take the needle from the Little Sister. The door opens for both, and
+  she puts hers away in the other game.
+
+Works together with 0.40, but both players should update.
+
 ## 0.40
 
 - Going down: nobody returns by themselves any more. If your friend does not reach you in time, you watch them until they
