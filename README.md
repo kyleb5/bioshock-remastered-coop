@@ -7,7 +7,7 @@
 An unofficial two-player online co-op mod for **BioShock Remastered** (PC, Steam).
 One player hosts from the main menu, the other joins with a password or a Steam invite, and you play the story together.
 
-> **Work in progress, version 0.37.** Two players on two PCs have played with earlier versions, up to 0.28, from the
+> **Work in progress, version 0.38.** Two players on two PCs have played with earlier versions, up to 0.28, from the
 > opening levels to Olympus Heights. The newest ones have only been tried with two copies on one PC. Expect bugs, and keep a copy of
 > your saves.
 

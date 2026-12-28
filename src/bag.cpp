@@ -501,8 +501,55 @@ void BagFound(const char* plasmid)
     g_shared.insert(plasmid);
 }
 
+// Lot 192. The level takes a dose away as it is picked up, but by a script that runs once
+// for the two players: the second one keeps theirs, and as nobody can carry two, neither
+// can take the next dose. So one that is still there after a while goes.
+std::atomic<uint32_t> g_dose{0}, g_doseFor{0};
+Field g_doseStacks = {"ShockPlayer", g_f[kStacks].name, 0};
+int g_doseUse = -1;
+constexpr uint64_t kDoseStays = 4000;
+
+void DosePrepare(uint64_t now, uint32_t player, const char* level)
+{
+    static uint32_t seen = 0;
+    static uint64_t at = 0;
+    if (player != seen) seen = player, at = now + 3000, g_dose = 0;
+    if (!player || !at || now < at) return;
+    at = 0;
+    if (strncmp(level, "6-", 2)) return;
+    if (!g_doseStacks.at) FindFields(&g_doseStacks, 1);
+    const char* use[] = {"UseUpItem"};
+    FindNameNumbers(use, 1, &g_doseUse);
+    g_doseFor = player;
+    if (g_doseStacks.at && g_doseUse > 0) g_dose = FindObject("Class", kLot192);
+}
+
+void DoseFrame()
+{
+    static uint64_t since = 0, looked = 0;
+    const uint64_t now = GetTickCount64();
+    const uint32_t dose = g_dose, player = PlayerObject();
+    if (!dose || !player || player != g_doseFor) { since = 0; return; }
+    if (now - looked < 500) return;
+    looked = now;
+    uint32_t stacks = At<uint32_t>(player, g_doseStacks.at);
+    if (stacks) stacks = At<uint32_t>(stacks, kInventory);
+    int count = 0;
+    for (int i = 0; stacks && i < At<int>(stacks, kSlotCount) && i < 120; ++i) {
+        const uint32_t stack = At<uint32_t>(stacks, kSlot + 4 * i);
+        if (stack && At<uint32_t>(stack, kStackOf) == dose) count += At<int>(stack, kStackSize);
+    }
+    if (count <= 0) { since = 0; return; }
+    if (!since) since = now;
+    if (now - since < kDoseStays) return;
+    since = 0;
+    ScriptCall(player, g_doseUse, Code().Object(dose).Int(count));
+    Log("bag: a dose of Lot 192 was left over, taken away so that the next one can be picked up");
+}
+
 const char* BagPrepare(uint64_t now, bool inside, uint64_t host, const char* level)
 {
+    DosePrepare(now, PlayerObject(), level);
     static uint64_t next = 0;
     static uint32_t looked = 0;
     static bool ready = false;
@@ -660,6 +707,7 @@ const char* BagPrepare(uint64_t now, bool inside, uint64_t host, const char* lev
 
 void BagFrame()
 {
+    DoseFrame();
     if (!DownedLife()) LootFrame();
     std::lock_guard<std::mutex> hold(g_lock);
     if (!g_look && !g_do) return;

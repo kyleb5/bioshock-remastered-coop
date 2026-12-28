@@ -20,6 +20,12 @@ int main()
     later.items.erase("ShockDesignerClasses.MedHypo");
     Remember(b, later);
     Check(later.items["ShockDesignerClasses.MedHypo"] == 0 && later.items.size() == 2, "used up is remembered as none");
+    {   // a leftover dose of Lot 192
+        Bag had, none;
+        had.items = {{kLot192, 1}, {"ShockGame.Pistol_Bullet", 4}}, none.items = {{kLot192, 0}, {"ShockGame.Pistol_Bullet", 4}};
+        const auto taken = BagChanges(none, had);
+        Check(BagChanges(had, none).empty() && taken.size() == 1 && taken[0].by == -1, "a dose of Lot 192 is never given back, only taken");
+    }
     {   // a level that does not know some of it
         Bag now;
         now.map = "4-Recreation", now.items = {{"ShockGame.Pistol_Bullet", 7}}, now.weapons = {"ShockGame.Wrench"};

@@ -324,12 +324,15 @@ struct BagChange { std::string item; int by; };
 
 // What to give (more than 0) and take (less) to get from one to the other.
 // Kinds of things never seen before were found by the host meanwhile: they stay.
+// A dose of Lot 192 is never given: the level would take it for one just picked up.
+constexpr char kLot192[] = "ShockDesignerClasses.LysergicAcid";
 inline std::vector<BagChange> BagChanges(const Bag& kept, const Bag& now)
 {
     std::vector<BagChange> out;
     for (auto& i : kept.items) {
         auto it = now.items.find(i.first);
         int have = it == now.items.end() ? 0 : it->second;
+        if (i.second > have && !_stricmp(i.first.c_str(), kLot192)) continue;
         if (i.second != have) out.push_back({i.first, i.second - have});
     }
     return out;

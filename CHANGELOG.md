@@ -2,6 +2,12 @@
 
 Both players need the same version.
 
+## 0.38
+
+- Fixed getting stuck in Apollo Square and Olympus Heights: after the first dose of Lot 192 the second one could not be
+  picked up, because one or both players were still carrying the first. If you are stuck there now, install this version,
+  load your save, and it goes away after a few seconds.
+
 ## 0.37
 
 - The fight against Fontaine is the same for both players: he sits down, is drained and gets up together, and the ending
@@ -53,7 +59,7 @@ Works together with 0.30 to 0.34.
 - After a failed load, the joining player's game does not save.
 - The words shown while you are being revived no longer cover the subtitles.
 
-0.30 to 0.37 were checked with two copies on one PC and by the automatic tests. Not yet played on two PCs.
+0.30 to 0.38 were checked with two copies on one PC and by the automatic tests. Not yet played on two PCs.
 
 ## 0.29
 
