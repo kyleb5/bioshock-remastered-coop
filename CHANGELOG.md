@@ -2,6 +2,11 @@
 
 Both players need the same version.
 
+## 0.43
+
+- Fixed the menu: 0.42 went out with an old one by mistake, without **GO TO FRIEND** and the newer lobby. If you have 0.42,
+  please update.
+
 ## 0.42
 
 - Loading no longer gets stuck, for example at 1% on the way to the Farmer's Market. When the connection breaks for a
