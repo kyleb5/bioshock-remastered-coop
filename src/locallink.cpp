@@ -60,9 +60,26 @@ void LocalLink::Tick()
     if (heard_ && GetTickCount64() - heard_ > 15000) heard_ = 0;
 }
 
+bool LocalLink::Loses(const uint8_t* data, uint32_t size)
+{
+    if (size < 8 || (data[6] != 7 && data[6] != 8)) return false;  // a level announced, and a piece of one
+    if (data[6] == 7) return pieces_ = 0, false;
+    ++pieces_;
+    char text[16] = {};
+    DWORD got = 0;
+    HANDLE f = CreateFileW(L"bscoop-testlose", GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return false;
+    ReadFile(f, text, sizeof text - 1, &got, nullptr);
+    CloseHandle(f);
+    if (atoi(text) != pieces_) return false;
+    DeleteFileW(L"bscoop-testlose");
+    return true;
+}
+
 bool LocalLink::Send(const void* data, uint32_t size, bool reliable)
 {
     if (!Active()) return false;
+    if (reliable && Loses(static_cast<const uint8_t*>(data), size)) return true;
     if (!delay_ && !lost_) return Now(data, size);
     if (!reliable && rand() % 100 < lost_) return true;
     // A lost one that has to arrive is sent again, and the ones after it wait.

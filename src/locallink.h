@@ -27,6 +27,10 @@ public:
 
 private:
     bool Now(const void* data, uint32_t size);
+    // As when Steam's connection breaks and comes back: with a number in the file
+    // "bscoop-testlose", that piece of the next level sent is lost, once.
+    bool Loses(const uint8_t* data, uint32_t size);
+    int pieces_ = 0;
     struct Waiting { uint64_t at; std::string data; };
     std::deque<Waiting> loose_, sure_;
     int delay_ = 0, lost_ = 0;

@@ -59,7 +59,7 @@ struct JoinFlow {
     int detail = 0, percent = 0;
     HostNotice notice = HostNotice::None;
     uint32_t attempt = 0;
-    uint64_t began = 0, since = 0;
+    uint64_t began = 0, since = 0, movedAt = 0;  // the last: when more of the level came
     std::string host;
 
     static const char* Name(Phase p)
@@ -73,7 +73,7 @@ struct JoinFlow {
     // True when the phase changed.
     bool Step(uint64_t now, const JoinInput& in)
     {
-        constexpr uint64_t kAnswer = 25000, kLoad = 240000;
+        constexpr uint64_t kAnswer = 25000, kLoad = 240000, kStill = 150000;
         Phase before = phase;
         if (in.attempt != attempt) {
             *this = JoinFlow();
@@ -84,6 +84,7 @@ struct JoinFlow {
         }
         if (!Busy()) return phase != before;
         if (!in.host.empty()) host = in.host;
+        if (in.percent >= 0 && (in.percent != percent || phase != Receiving)) movedAt = now;
         if (in.percent >= 0) percent = in.percent;
         notice = in.notice;
 
@@ -100,6 +101,7 @@ struct JoinFlow {
         else if (in.entering) next = Entering;
         if (next == Failed) return End(now, Fail::HostSave, 0);
         if (next == Contacting && phase == Contacting && now - since > kAnswer) return End(now, Fail::NoAnswer, 0);
+        if (next == Receiving && phase == Receiving && now - movedAt > kStill) return End(now, Fail::Lost, 0);
         if (next == Loading && phase == Loading && now - since > kLoad) return End(now, Fail::Load, 0);
         if (next != phase) {
             phase = next;

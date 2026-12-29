@@ -2,6 +2,16 @@
 
 Both players need the same version.
 
+## 0.42
+
+- Loading no longer gets stuck, for example at 1% on the way to the Farmer's Market. When the connection breaks for a
+  moment while your friend is getting the level, the missing part is sent again and loading goes on after a few seconds.
+  It could happen on the way to any level, and when joining.
+- A friend who loses contact during that and comes back is sent the level from the start.
+- A download that stands still for minutes while joining ends with a message instead of waiting for ever.
+
+Works together with 0.40 and 0.41, but both players should update.
+
 ## 0.41
 
 - The end of Proving Grounds: only one of you has to take the needle from the Little Sister. The door opens for both, and

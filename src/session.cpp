@@ -25,6 +25,9 @@ struct Got { Header h; uint32_t id, next; uint8_t bad; };  // how many pieces ha
 #pragma pack(pop)
 
 constexpr uint32_t kPieceSize = 8192, kAhead = 24, kBiggestWorld = 32u << 20;
+// When Steam's connection breaks and comes back, what was on its way is gone for good,
+// messages that should always arrive included. So the host sends again what is not answered.
+constexpr uint64_t kResend = 4000, kResendMost = 16000, kGiveUp = 60000;
 
 uint32_t Pieces(size_t size) { return static_cast<uint32_t>((size + kPieceSize - 1) / kPieceSize); }
 
@@ -103,6 +106,7 @@ void Session::Reset()
     world_.clear();
     notes_.clear();
     sending_ = receiving_ = arrived_ = complete_ = friendInside_ = false;
+    worldSize_ = 0;
     notice_ = HostNotice::None;
     noticeAt_ = 0;
 }
@@ -111,10 +115,19 @@ bool Session::SendWorld(std::vector<uint8_t> bytes)
 {
     if (!connected_ || !link_.IsHost() || bytes.empty() || bytes.size() > kBiggestWorld) return false;
     world_ = std::move(bytes);
-    World m = {MakeHeader(kWorld), ++worldId_, static_cast<uint32_t>(world_.size()), Sum(world_)};
-    worldNext_ = worldAcked_ = 0;
+    worldSum_ = Sum(world_);
     arrived_ = false;
-    return sending_ = link_.Send(&m, sizeof m, true);
+    return sending_ = AnnounceWorld();
+}
+
+// From the first piece, under a new number.
+bool Session::AnnounceWorld()
+{
+    ++worldId_;
+    worldNext_ = worldAcked_ = 0;
+    movedAt_ = 0;
+    World m = {MakeHeader(kWorld), worldId_, static_cast<uint32_t>(world_.size()), worldSum_};
+    return link_.Send(&m, sizeof m, true);
 }
 
 bool Session::TakeWorld(std::vector<uint8_t>& bytes)
@@ -151,9 +164,27 @@ int Session::WorldPercent() const
 }
 
 // A few pieces at a time, so positions still get through.
-void Session::PumpWorld()
+void Session::PumpWorld(uint64_t now)
 {
+    if (!sending_) return;
     uint32_t all = Pieces(world_.size());
+    if (!movedAt_) movedAt_ = resentAt_ = now, resendIn_ = kResend;
+    if (now - movedAt_ > kGiveUp) {
+        Log("world: no answer to piece %u of %u for a minute; starting over", worldAcked_, all);
+        sending_ = false;
+        world_.clear();
+        return;
+    }
+    if (now - resentAt_ >= resendIn_) {
+        Log("world: no answer to piece %u of %u; sending it again", worldAcked_, all);
+        resentAt_ = now;
+        resendIn_ = resendIn_ * 2 < kResendMost ? resendIn_ * 2 : kResendMost;
+        if (!worldAcked_) {  // perhaps not even the announcement arrived
+            World m = {MakeHeader(kWorld), worldId_, static_cast<uint32_t>(world_.size()), worldSum_};
+            if (!link_.Send(&m, sizeof m, true)) return;
+        }
+        worldNext_ = worldAcked_;
+    }
     while (sending_ && worldNext_ < all && worldNext_ < worldAcked_ + kAhead) {
         Piece p = {MakeHeader(kPiece), worldId_, worldNext_};
         size_t at = static_cast<size_t>(worldNext_) * kPieceSize;
@@ -171,8 +202,11 @@ void Session::HandleWorld(uint8_t type, const uint8_t* data, int size)
     if (type == kGot && link_.IsHost() && size == sizeof(Got)) {
         Got m;
         memcpy(&m, data, sizeof m);
-        if (!sending_ || m.id != worldId_ || m.next > worldNext_) return;
+        // After sending again, an answer can be about pieces from the first time.
+        if (!sending_ || m.id != worldId_ || m.next > Pieces(world_.size()) || m.next < worldAcked_) return;
+        if (m.next > worldAcked_) movedAt_ = 0;
         worldAcked_ = m.next;
+        if (worldNext_ < worldAcked_) worldNext_ = worldAcked_;
         if (m.bad) {
             Log("co-op: the world arrived damaged");
             sending_ = false;
@@ -184,32 +218,43 @@ void Session::HandleWorld(uint8_t type, const uint8_t* data, int size)
         return;
     }
     if (link_.IsHost()) return;  // only the host's world is ever loaded
+    const auto answer = [&](bool bad) {
+        Got g = {MakeHeader(kGot), worldId_, worldNext_, static_cast<uint8_t>(bad)};
+        link_.Send(&g, sizeof g, true);
+    };
     if (type == kWorld && size == sizeof(World)) {
         World m;
         memcpy(&m, data, sizeof m);
         if (!m.size || m.size > kBiggestWorld) return;
+        if (worldSize_ == m.size && worldId_ == m.id && worldSum_ == m.sum) return answer(false);  // sent again
         world_.assign(m.size, 0);
         worldId_ = m.id;
         worldSum_ = m.sum;
+        worldSize_ = m.size;
         worldNext_ = 0;
         receiving_ = true;
         complete_ = false;
-    } else if (type == kPiece && receiving_ && size > static_cast<int>(sizeof(Piece))) {
+    } else if (type == kPiece && worldSize_ && size > static_cast<int>(sizeof(Piece))) {
         Piece p;
         memcpy(&p, data, sizeof p);
+        if (p.id == worldId_ && p.index < worldNext_) {  // had it: the answer got lost
+            if (p.index + 1 == worldNext_ || !receiving_) answer(false);
+            return;
+        }
+        if (!receiving_) return;
         size_t at = static_cast<size_t>(worldNext_) * kPieceSize, n = size - sizeof p;
         if (p.id != worldId_ || p.index != worldNext_ || at >= world_.size()) return;
         if (n != (world_.size() - at < kPieceSize ? world_.size() - at : kPieceSize)) return;
         memcpy(world_.data() + at, data + sizeof p, n);
         ++worldNext_;
-        Got g = {MakeHeader(kGot), worldId_, worldNext_, 0};
+        bool bad = false;
         if (worldNext_ == Pieces(world_.size())) {
             receiving_ = false;
             complete_ = Sum(world_) == worldSum_;
-            if (!complete_) fail_ = Fail::Damaged;
-            g.bad = !complete_;
+            bad = !complete_;
+            if (bad) fail_ = Fail::Damaged, worldSize_ = 0;
         }
-        link_.Send(&g, sizeof g, true);
+        answer(bad);
     }
 }
 
@@ -260,7 +305,7 @@ void Session::Tick(uint64_t now, const PlayerState* local)
         return;
     }
 
-    PumpWorld();
+    PumpWorld(now);
     if (link_.IsHost() && now - noticeAt_ >= 1000) {
         noticeAt_ = now;
         Header m = MakeHeader(kNotice, static_cast<uint8_t>(notice_));
@@ -320,6 +365,10 @@ void Session::Handle(uint64_t now, const uint8_t* data, int size, const PlayerSt
         LogHide(friendName_.c_str());
         if (!connected_) Log("co-op: %s joined", friendName_.c_str());
         friendInside_ = h.reason == 1;
+        if (connected_ && sending_) {  // they lost contact and have forgotten what had come
+            Log("world: %s is back; sending the level from the start", friendName_.c_str());
+            sending_ = AnnounceWorld();
+        }
         connected_ = true;
         lastHeard_ = now;
     } else if (h.type == kWelcome && !link_.IsHost() && size == sizeof(Welcome)) {

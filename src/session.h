@@ -69,7 +69,8 @@ public:
 
 private:
     void Reset();
-    void PumpWorld();
+    bool AnnounceWorld();
+    void PumpWorld(uint64_t now);
     void HandleWorld(uint8_t type, const uint8_t* data, int size);
     void Handle(uint64_t now, const uint8_t* data, int size, const PlayerState* local);
 
@@ -89,6 +90,8 @@ private:
     bool inside_ = false, friendInside_ = false;
     uint64_t seenAt_ = 0, worldSum_ = 0;
     uint32_t worldId_ = 0, worldNext_ = 0, worldAcked_ = 0;  // in pieces
+    uint32_t worldSize_ = 0;       // friend: of the one that is coming or came last; 0 for none
+    uint64_t movedAt_ = 0, resentAt_ = 0, resendIn_ = 0;  // host: when an answer last brought it further
     bool sending_ = false, receiving_ = false, arrived_ = false, complete_ = false;
     bool connected_ = false, haveFriend_ = false, rejected_ = false;
 };

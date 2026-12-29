@@ -42,6 +42,10 @@ int dialogs = 0;
 std::string presence;
 bool cut = false;  // simulates a dead connection
 uint16_t guestVersion = 0, hostVersion = 0;
+// Steam's connection breaking and coming back: what was on its way then is gone, also
+// what should always arrive. Of one kind of message, from the `loseFrom`th on, so many.
+int loseType = 0, loseFrom = 0, loseCount = 0, lostSoFar = 0;
+bool hostMute = false;  // the friend hears nothing, the host still does
 
 User& Get(void* p) { return *static_cast<User*>(p); }
 
@@ -100,7 +104,11 @@ bool __cdecl AcceptFn(void*, uint64_t) { return true; }
 bool __cdecl CloseFn(void*, uint64_t) { return true; }
 bool __cdecl SendFn(void* s, uint64_t to, const void* d, uint32_t n, int type, int channel)
 {
-    if (cut) return true;
+    if (cut || (hostMute && Get(s).id == 1001)) return true;
+    if (loseCount && type != 0 && n >= 8 && static_cast<const uint8_t*>(d)[6] == loseType) {
+        if (loseFrom > 0) --loseFrom;
+        else return --loseCount, ++lostSoFar, true;
+    }
     ++sent;
     if (type == 0 && sent % 4 == 0) return true;  // lose some unreliable ones
     User& target = to == host.id ? host : guest;
@@ -361,6 +369,67 @@ int main()
     Run(h, g, 5);
     Check(!g.session.TakeWorld(other) && g.session.WorldPercent() == -1, "a world cut off halfway is dropped");
 
+    // pieces of it that get lost
+    const auto crosses = [&](int type, int from, int count, const char* what) {
+        Fresh(h, g, "little-fish", "little-fish");
+        current = &h.user; h.link.Host(tag);
+        Run(h, g, 3);
+        current = &g.user; g.link.Join(tag);
+        Run(h, g, 60);
+        loseType = type, loseFrom = from, loseCount = count, lostSoFar = 0;
+        other.clear();
+        current = &h.user; h.session.SendWorld(world);
+        int n = 0;
+        bool have = false;
+        for (; n < 1200 && !(have && h.session.WorldArrived()); ++n) Run(h, g, 1), have = g.session.TakeWorld(other) || have;
+        printf("    %d lost, %d ms, friend at %d%%, host at %d%%\n", lostSoFar, n * 50, g.session.WorldPercent(), h.session.WorldPercent());
+        Check(lostSoFar == count && have && other == world && h.session.WorldArrived() && h.session.Connected(), what);
+        loseCount = 0;
+        Run(h, g, 20);
+        Check(!g.session.TakeWorld(other), "and is handed over once");
+    };
+    enum { kWorldMessage = 7, kPieceMessage, kGotMessage };
+    crosses(kPieceMessage, 2, 1, "a lost piece near the start is sent again");
+    crosses(kPieceMessage, 2, 24, "and so is everything that was on its way");
+    crosses(kPieceMessage, 136, 1, "the last piece, too");
+    crosses(kWorldMessage, 0, 1, "the announcement, too");
+    crosses(kGotMessage, 0, 5, "answers that get lost do not stop it");
+    crosses(kGotMessage, 136, 1, "nor does the last one");
+
+    // The friend loses contact halfway and comes back; the host never noticed.
+    Fresh(h, g, "little-fish", "little-fish");
+    current = &h.user; h.link.Host(tag);
+    Run(h, g, 3);
+    current = &g.user; g.link.Join(tag);
+    Run(h, g, 60);
+    current = &h.user; h.session.SendWorld(world);
+    Run(h, g, 2);
+    hostMute = true;
+    Run(h, g, 215);
+    Check(!g.session.Connected() && h.session.Connected(), "only the friend loses contact");
+    hostMute = false;
+    bool again = false;
+    for (int i = 0; i < 1200 && !again; ++i) Run(h, g, 1), again = g.session.TakeWorld(other);
+    Check(again && other == world, "the level is sent afresh once they are back");
+    Run(h, g, 5);
+    Check(h.session.WorldArrived(), "and the host knows it is there");
+
+    // Nothing gets through at all: not for ever.
+    Fresh(h, g, "little-fish", "little-fish");
+    current = &h.user; h.link.Host(tag);
+    Run(h, g, 3);
+    current = &g.user; g.link.Join(tag);
+    Run(h, g, 60);
+    loseType = kPieceMessage, loseFrom = 3, loseCount = 1 << 30;
+    current = &h.user; h.session.SendWorld(world);
+    Run(h, g, 1400);
+    loseCount = 0;
+    Check(h.session.Connected() && h.session.WorldPercent() < 0 && !h.session.WorldArrived(), "a transfer that is stuck is given up, so that the host can start another");
+    current = &h.user; h.session.SendWorld(world);
+    again = false;
+    for (int i = 0; i < 1200 && !again; ++i) Run(h, g, 1), again = g.session.TakeWorld(other);
+    Check(again && other == world, "and that one arrives");
+
     // why joining failed
     Fresh(h, g, "little-fish", "wrong-guess");
     current = &h.user; h.link.Host(tag);
@@ -454,6 +523,13 @@ int main()
     Check(f.phase == JoinFlow::Waiting, "for as long as it takes");
     in.percent = 40; f.Step(t += 50, in);
     Check(f.phase == JoinFlow::Receiving && f.Line().find("40%") != std::string::npos, "downloading, with a percentage");
+    JoinFlow still = f;
+    JoinInput same = in;
+    uint64_t later = t;
+    for (int i = 0; i < 100; ++i) same.percent = i / 2 + 40, still.Step(later += 60000, same);
+    Check(still.phase == JoinFlow::Receiving, "a slow download goes on for as long as it takes");
+    for (int i = 0; i < 4; ++i) still.Step(later += 60000, same);
+    Check(still.phase == JoinFlow::Failed && still.why == Fail::Lost, "one that stands still is an error, not a hang");
     in.percent = -1; in.loadWaiting = true; f.Step(t += 50, in);
     in.loadWaiting = false; in.loading = true; f.Step(t += 50, in);
     Check(f.phase == JoinFlow::Loading, "loading");
