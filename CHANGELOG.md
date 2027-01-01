@@ -2,6 +2,15 @@
 
 Both players need the same version.
 
+## 0.44
+
+- Vita-Chambers: you can now bring your friend back at a chamber that says Deactivated, as long as one of you has been
+  near it. It switches on when you use it.
+- If you both go down, you both come back at the chamber closest to where the host fell that is switched on or that one of
+  you has been near.
+
+Works together with 0.40 to 0.43, but both players should update.
+
 ## 0.43
 
 - Fixed the menu: 0.42 went out with an old one by mistake, without **GO TO FRIEND** and the newer lobby. If you have 0.42,

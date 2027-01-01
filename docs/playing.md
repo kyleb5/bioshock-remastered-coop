@@ -58,9 +58,10 @@ open, the world goes on, but nothing hurts that player.
 1. Without health you fall down and have 40 seconds.
 2. Your friend stands close, looks at you and **holds the use key for 5 seconds**. The 40 seconds wait meanwhile.
    Letting go starts the 5 seconds again.
-3. If nobody comes in time, you watch your friend. They bring you back at a **Vita-Chamber** that works: stand at it, look at
-   it and hold the use key for 5 seconds. In a level without one, the 40 seconds do not run out.
-4. If you are both out, you both come back at the nearest Vita-Chamber after a few seconds.
+3. If nobody comes in time, you watch your friend. They bring you back at a **Vita-Chamber**: stand at it, look at
+   it and hold the use key for 5 seconds. It can say Deactivated, as long as one of you has been near it. In a level with no
+   chamber yet, the 40 seconds do not run out.
+4. If you are both out, you both come back after a few seconds at the Vita-Chamber nearest to where the host fell.
 5. Inside the chamber, press the use key to open the door. Nothing can hurt you in there.
 
 First aid kits do not work while you are down.
